@@ -65,3 +65,45 @@ st.caption("Ask questions across your PDFs. Answers come only from your document
 
 if st.session_state.vector_store is None:
     st.info("👈 Upload PDFs in the sidebar and click **Process documents** to start.")
+    
+
+# ---------- Chat ----------
+def show_sources(sources):
+    """Show where the answer came from, inside a collapsible box."""
+    with st.expander(f"📎 Sources ({len(sources)})"):
+        for s in sources:
+            st.markdown(f"**{s['doc_name']}**, page {s['page']} (score {s['score']})")
+            st.caption(s["snippet"] + "...")
+
+
+with st.sidebar:
+    if st.button("🗑️ Clear chat"):
+        st.session_state.messages = []
+
+# Show the conversation so far
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+        if message.get("sources"):
+            show_sources(message["sources"])
+
+# Question box (disabled until documents are processed)
+question = st.chat_input(
+    "Ask a question about your documents...",
+    disabled=st.session_state.vector_store is None,
+)
+
+if question:
+    st.session_state.messages.append({"role": "user", "content": question})
+    with st.chat_message("user"):
+        st.markdown(question)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking... (can take up to a minute)"):
+            answer, sources = ask(question, st.session_state.vector_store, load_llm())
+        st.markdown(answer)
+        show_sources(sources)
+
+    st.session_state.messages.append(
+        {"role": "assistant", "content": answer, "sources": sources}
+    )
