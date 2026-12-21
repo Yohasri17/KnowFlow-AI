@@ -194,6 +194,9 @@ if st.session_state.page != "History":
     css += '[class*="st-key-histrow_"]{display:none !important}'
 if st.session_state.page == "Chat":
     css += '[data-testid=stPopoverBody]{display:none !important}'
+for other in ("Chat", "Documents", "History"):
+    if other != st.session_state.page:
+        css += f'.st-key-page_{other}{{display:none !important}}'
 st.html(f"<style>{css}</style>")
 
 # Build the search index after the design is loaded, so the page never looks unstyled.
@@ -561,9 +564,11 @@ def chat_page():
 
 
 # ---------- Show the selected page ----------
-if st.session_state.page == "Documents":
-    documents_page()
-elif st.session_state.page == "History":
-    history_page()
-else:
-    chat_page()
+# Each page lives in its own box, so leftovers from another page can be hidden.
+with st.container(key=f"page_{st.session_state.page}"):
+    if st.session_state.page == "Documents":
+        documents_page()
+    elif st.session_state.page == "History":
+        history_page()
+    else:
+        chat_page()
