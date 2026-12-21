@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 import streamlit as st
+from streamlit_js_eval import streamlit_js_eval
 
 import config
 from modules.embeddings import get_embedding_model
@@ -108,16 +109,29 @@ def rebuild_index():
 HISTORY_FILE = Path("data/chat_history.json")
 
 
-def save_chats():
-    """Write all chats that have messages to data/chat_history.json."""
-    if not SAVE_TO_DISK:
-        return
+def chats_to_json():
+    """All chats that have messages, as JSON text."""
     chats = {}
     for chat_id, chat in st.session_state.chats.items():
         if chat["messages"]:
             chats[chat_id] = {**chat, "created_at": chat.get("created_at", datetime.datetime.now()).isoformat()}
+    return json.dumps(chats)
+
+
+def chats_from_json(text):
+    """Turn saved JSON text back into chats."""
+    chats = json.loads(text or "{}")
+    for chat in chats.values():
+        chat["created_at"] = datetime.datetime.fromisoformat(chat["created_at"])
+    return chats
+
+
+def save_chats():
+    """Write all chats that have messages to data/chat_history.json."""
+    if not SAVE_TO_DISK:
+        return  # online, chats are saved in the visitor's browser instead
     HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    HISTORY_FILE.write_text(json.dumps(chats, indent=2))
+    HISTORY_FILE.write_text(chats_to_json())
 
 
 def load_chats():
@@ -126,10 +140,7 @@ def load_chats():
         return {}
     if not HISTORY_FILE.exists():
         return {}
-    chats = json.loads(HISTORY_FILE.read_text())
-    for chat in chats.values():
-        chat["created_at"] = datetime.datetime.fromisoformat(chat["created_at"])
-    return chats
+    return chats_from_json(HISTORY_FILE.read_text())
 
 
 # ---------- Saving uploaded documents (kept after refresh) ----------
@@ -182,6 +193,23 @@ if "chats" not in st.session_state:
     else:
         new_chat()
     st.session_state.needs_index = bool(st.session_state.docs)
+
+# Online: read this visitor's saved chats from their own browser (localStorage).
+BROWSER_KEY = "knowflow_chats"
+if not SAVE_TO_DISK and "browser_loaded" not in st.session_state:
+    saved = streamlit_js_eval(js_expressions=f"localStorage.getItem('{BROWSER_KEY}') || '{{}}'",
+                              key="read_browser_chats")
+    if saved is None:
+        st.stop()  # the browser answers in a moment, then the app runs again
+    try:
+        browser_chats = chats_from_json(saved)
+    except (ValueError, KeyError):
+        browser_chats = {}
+    if browser_chats:
+        st.session_state.chats = browser_chats
+        st.session_state.current_chat = list(browser_chats)[-1]
+    st.session_state.browser_loaded = True
+    st.session_state.last_browser_save = saved
 
 # Load our design. In dark mode, add the dark colours on top.
 css = Path("assets/style.css").read_text()
@@ -298,7 +326,6 @@ with st.sidebar:
 
 # ---------- Page: Documents ----------
 def documents_page():
-    top_bar("Documents", "Upload, manage, and use your documents for Q&A", "upload_file")
 
     for kind, text in st.session_state.notes:
         if kind == "ok":
@@ -462,7 +489,6 @@ def rename_dialog(chat_id):
 
 
 def history_page():
-    top_bar("History", "Your past conversations and document chats", "history")
 
     # Only chats that have at least one question
     chats = [(cid, c) for cid, c in reversed(list(st.session_state.chats.items())) if c["messages"]]
@@ -512,7 +538,6 @@ def history_page():
 
 # ---------- Page: Chat ----------
 def chat_page():
-    top_bar("Chat", "Ask questions and get answers from your documents", "chat_bubble")
     chat = st.session_state.chats[st.session_state.current_chat]
 
     if st.session_state.vector_store is None:
@@ -565,6 +590,15 @@ def chat_page():
 
 # ---------- Show the selected page ----------
 # Each page lives in its own box, so leftovers from another page can be hidden.
+# One top bar for every page, always drawn in the same place.
+PAGE_INFO = {
+    "Chat": ("Ask questions and get answers from your documents", "chat_bubble"),
+    "Documents": ("Upload, manage, and use your documents for Q&A", "upload_file"),
+    "History": ("Your past conversations and document chats", "history"),
+}
+subtitle, icon = PAGE_INFO.get(st.session_state.page, PAGE_INFO["Chat"])
+top_bar(st.session_state.page if st.session_state.page in PAGE_INFO else "Chat", subtitle, icon)
+
 # Documents and History live in their own box, so their leftovers can be hidden.
 # Chat stays outside a box so its message field stays pinned at the bottom.
 if st.session_state.page == "Documents":
@@ -575,3 +609,11 @@ elif st.session_state.page == "History":
         history_page()
 else:
     chat_page()
+
+# Online: save this visitor's chats in their own browser whenever they change.
+if not SAVE_TO_DISK:
+    data = chats_to_json()
+    if data != st.session_state.get("last_browser_save"):
+        streamlit_js_eval(js_expressions=f"localStorage.setItem('{BROWSER_KEY}', {json.dumps(data)})",
+                          key=f"save_browser_chats_{uuid.uuid4().hex}")
+        st.session_state.last_browser_save = data

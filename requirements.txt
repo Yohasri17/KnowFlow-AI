@@ -9,3 +9,4 @@ langchain-community
 langchain-huggingface
 transformers
 pytest
+streamlit_js_eval
