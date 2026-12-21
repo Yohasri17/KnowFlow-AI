@@ -12,9 +12,9 @@ CHUNK_SIZE = 800           # characters per chunk
 CHUNK_OVERLAP = 100        # characters shared between neighbouring chunks
 
 # --- Search ---
-TOP_K = 4                  # how many chunks to send to the LLM
+TOP_K = 3                  # how many chunks to send to the LLM
 
 # --- Models ---
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 LLM_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
-MAX_NEW_TOKENS = 300       # longest answer the LLM may write
+MAX_NEW_TOKENS = 200       # longest answer the LLM may write

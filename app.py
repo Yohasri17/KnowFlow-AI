@@ -1,109 +1,558 @@
 # app.py
 # KnowFlow AI - Streamlit web app (run: streamlit run app.py)
-
+ 
+import datetime
+import html
+import json
+import uuid
+from pathlib import Path
+ 
 import streamlit as st
-
+ 
+import config
 from modules.embeddings import get_embedding_model
 from modules.llm import get_llm
 from modules.validators import validate_files
 from modules.rag_pipeline import build_index, ask
-
+ 
 st.set_page_config(page_title="KnowFlow AI", page_icon="📚", layout="wide")
-
-
-# Load the models ONCE and reuse them (loading is slow)
+ 
+USER_NAME = "Yoha Sri"
+PAGES = {"Chat": ":material/chat_bubble:", "Documents": ":material/description:",
+         "History": ":material/history:"}
+ 
+ 
+# ---------- Models (loaded once, then reused) ----------
 @st.cache_resource
 def load_embedding_model():
     return get_embedding_model()
-
-
+ 
+ 
 @st.cache_resource
 def load_llm():
     return get_llm()
-
-
-# Memory that survives button clicks during one visit
-if "vector_store" not in st.session_state:
+ 
+ 
+# ---------- Small helpers ----------
+def now():
+    """Current time like '3:14 PM'."""
+    return datetime.datetime.now().strftime("%I:%M %p").lstrip("0")
+ 
+ 
+def safe(text):
+    """Make text safe to show inside HTML, keeping line breaks."""
+    return html.escape(str(text)).replace("\n", "<br>")
+ 
+ 
+def show(html_text):
+    st.markdown(html_text, unsafe_allow_html=True)
+ 
+ 
+def go_to(page):
+    st.session_state.page = page
+ 
+ 
+def new_chat():
+    # Reuse an empty chat instead of making lots of blank ones
+    for chat_id, chat in st.session_state.chats.items():
+        if not chat["messages"]:
+            st.session_state.current_chat = chat_id
+            st.session_state.page = "Chat"
+            return
+    chat_id = uuid.uuid4().hex[:8]
+    st.session_state.chats[chat_id] = {"title": "New chat", "messages": [], "created": now(),
+                                       "created_at": datetime.datetime.now()}
+    st.session_state.current_chat = chat_id
+    st.session_state.page = "Chat"
+ 
+ 
+def live_search(input_key, row_prefix):
+    """Hide rows that don't match the search box while typing (runs in the browser)."""
+    st.html(f"""<script>
+    (function () {{
+      const doc = window.parent.document;
+      function hook() {{
+        const box = doc.querySelector('.st-key-{input_key} input');
+        if (!box) return setTimeout(hook, 200);  // wait until the box is on the page
+        if (box.dataset.live) return;
+        box.dataset.live = "1";
+        box.addEventListener('input', () => {{
+          const q = box.value.toLowerCase();
+          doc.querySelectorAll('[class*="st-key-{row_prefix}"]').forEach(row => {{
+            row.style.display = row.innerText.toLowerCase().includes(q) ? '' : 'none';
+          }});
+        }});
+      }}
+      hook();
+    }})();
+    </script>""", unsafe_allow_javascript=True)
+ 
+ 
+def rebuild_index():
+    """Re-index all documents in the library (after adding or removing files)."""
+    docs = st.session_state.docs
+    if docs:
+        files = [(d["name"], d["data"]) for d in docs]
+        store, chunk_count = build_index(files, load_embedding_model())
+    else:
+        store, chunk_count = None, 0
+    st.session_state.vector_store = store
+    st.session_state.chunk_count = chunk_count
+ 
+ 
+# ---------- Saving chat history to a file (kept after refresh) ----------
+HISTORY_FILE = Path("data/chat_history.json")
+ 
+ 
+def save_chats():
+    """Write all chats that have messages to data/chat_history.json."""
+    chats = {}
+    for chat_id, chat in st.session_state.chats.items():
+        if chat["messages"]:
+            chats[chat_id] = {**chat, "created_at": chat.get("created_at", datetime.datetime.now()).isoformat()}
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    HISTORY_FILE.write_text(json.dumps(chats, indent=2))
+ 
+ 
+def load_chats():
+    """Read saved chats back (empty if there is no file yet)."""
+    if not HISTORY_FILE.exists():
+        return {}
+    chats = json.loads(HISTORY_FILE.read_text())
+    for chat in chats.values():
+        chat["created_at"] = datetime.datetime.fromisoformat(chat["created_at"])
+    return chats
+ 
+ 
+# ---------- Saving uploaded documents (kept after refresh) ----------
+UPLOAD_DIR = Path("data/uploads")
+DOCS_FILE = Path("data/documents.json")
+ 
+ 
+def save_docs():
+    """Keep each PDF in data/uploads/ and a list of them in data/documents.json."""
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    for doc in st.session_state.docs:
+        (UPLOAD_DIR / doc["name"]).write_bytes(doc["data"])
+    names = {doc["name"] for doc in st.session_state.docs}
+    for old in UPLOAD_DIR.glob("*.pdf"):
+        if old.name not in names:
+            old.unlink()  # removed from the library
+    info = [{k: doc[k] for k in ("name", "size_kb", "uploaded")} for doc in st.session_state.docs]
+    DOCS_FILE.write_text(json.dumps(info, indent=2))
+ 
+ 
+def load_docs():
+    """Read the saved PDFs back (empty if nothing was saved)."""
+    if not DOCS_FILE.exists():
+        return []
+    docs = []
+    for info in json.loads(DOCS_FILE.read_text()):
+        path = UPLOAD_DIR / info["name"]
+        if path.exists():
+            docs.append({**info, "data": path.read_bytes()})
+    return docs
+ 
+ 
+# ---------- Memory for this visit ----------
+if "chats" not in st.session_state:
+    st.session_state.docs = load_docs()  # [{"name", "size_kb", "uploaded", "data"}]
     st.session_state.vector_store = None
-    st.session_state.doc_names = []
-    st.session_state.messages = []
-
-
-# ---------- Sidebar: upload and process ----------
-with st.sidebar:
-    st.header("📄 Your documents")
-    uploaded = st.file_uploader(
-        "Upload up to 5 PDFs (10 MB each)",
-        type="pdf",
-        accept_multiple_files=True,
+    st.session_state.chunk_count = 0
+    st.session_state.chats = load_chats()  # {id: {"title", "messages", "created", "created_at"}}
+    st.session_state.notes = []          # messages to show after a page refresh
+    st.session_state.uploader_key = 0
+    st.session_state.theme = "light"
+    if st.session_state.chats:
+        # Continue the most recent chat after a refresh
+        st.session_state.current_chat = list(st.session_state.chats)[-1]
+        st.session_state.page = "Chat"
+    else:
+        new_chat()
+    st.session_state.needs_index = bool(st.session_state.docs)
+ 
+# Load our design. In dark mode, add the dark colours on top.
+css = Path("assets/style.css").read_text()
+if st.session_state.theme == "dark":
+    css += Path("assets/dark.css").read_text()
+# Hide leftovers from other pages while the app is busy (e.g. thinking).
+if st.session_state.page != "Documents":
+    css += '.st-key-dropzone,[class*="st-key-docrow_"]{display:none !important}'
+if st.session_state.page != "History":
+    css += '[class*="st-key-histrow_"]{display:none !important}'
+if st.session_state.page == "Chat":
+    css += '[data-testid=stPopoverBody]{display:none !important}'
+st.html(f"<style>{css}</style>")
+ 
+# Build the search index after the design is loaded, so the page never looks unstyled.
+if st.session_state.get("needs_index"):
+    st.session_state.needs_index = False
+    with st.spinner("Loading your documents..."):
+        rebuild_index()
+ 
+ 
+# ---------- Chat drawing ----------
+def source_chips(sources):
+    unique = []
+    for s in sources:
+        key = (s["doc_name"], s["page"])
+        if key not in unique:
+            unique.append(key)
+    chips = "".join(
+        f'<span class="chip"><span class="mi pdf">picture_as_pdf</span>{safe(name)} · p.{page}</span>'
+        for name, page in unique
     )
-
-    if st.button("Process documents", disabled=not uploaded, type="primary"):
-        files = [(f.name, f.getvalue()) for f in uploaded]
-        valid, errors = validate_files(files)
-
-        for error in errors:
-            st.error(error)
-
-        if valid:
-            with st.spinner("Reading, chunking and indexing..."):
-                store, chunk_count = build_index(valid, load_embedding_model())
-            st.session_state.vector_store = store
-            st.session_state.doc_names = [name for name, data in valid]
-            st.session_state.messages = []  # new documents -> fresh chat
-            st.success(f"Indexed {len(valid)} file(s) into {chunk_count} chunks.")
-
-    if st.session_state.doc_names:
-        st.subheader("Ready to search")
-        for name in st.session_state.doc_names:
-            st.write(f"✅ {name}")
-
-
-# ---------- Main area ----------
-st.title("📚 KnowFlow AI")
-st.caption("Ask questions across your PDFs. Answers come only from your documents.")
-
-if st.session_state.vector_store is None:
-    st.info("👈 Upload PDFs in the sidebar and click **Process documents** to start.")
-    
-
-# ---------- Chat ----------
-def show_sources(sources):
-    """Show where the answer came from, inside a collapsible box."""
-    with st.expander(f"📎 Sources ({len(sources)})"):
-        for s in sources:
-            st.markdown(f"**{s['doc_name']}**, page {s['page']} (score {s['score']})")
-            st.caption(s["snippet"] + "...")
-
-
+    return f'<div class="sources"><span class="sources-label">Sources:</span>{chips}</div>'
+ 
+ 
+def show_message(message):
+    if message["role"] == "user":
+        show(
+            f'<div class="row-user"><div class="bubble-user">{safe(message["content"])}'
+            f'<div class="time">{message["time"]}</div></div></div>'
+        )
+    else:
+        show(
+            f'<div class="row-bot"><div class="bot-avatar">✦</div><div>'
+            f'<div class="bubble-bot"><div class="bot-text">{safe(message["content"])}</div>'
+            f'{source_chips(message["sources"])}</div>'
+            f'<div class="time-bot">{message["time"]}</div></div></div>'
+        )
+ 
+ 
+def set_theme(theme):
+    st.session_state.theme = theme
+ 
+ 
+def top_bar(title, subtitle=None, icon=None):
+    if st.session_state.vector_store is not None:
+        status = '<span class="status ready"><span class="dot">●</span>Ready</span>'
+    else:
+        status = '<span class="status waiting"><span class="dot">●</span>No documents</span>'
+    with st.container(horizontal=True, vertical_alignment="center", key="topbar"):
+        if subtitle:
+            show(f'<div class="page-head"><div class="page-icon"><span class="mi">{icon}</span></div>'
+                 f'<div><div class="page-title big">{title}</div>'
+                 f'<div class="page-sub">{subtitle}</div></div></div>')
+        else:
+            show(f'<div class="page-title">{title}</div>')
+        st.space("stretch")
+        show(status)
+        with st.container(horizontal=True, gap="small", key="theme_toggle", width="content"):
+            dark = st.session_state.theme == "dark"
+            st.button("", icon=":material/light_mode:", key="theme_light", help="Light theme",
+                      type="secondary" if dark else "primary", on_click=set_theme, args=("light",))
+            st.button("", icon=":material/dark_mode:", key="theme_dark", help="Dark theme",
+                      type="primary" if dark else "secondary", on_click=set_theme, args=("dark",))
+ 
+ 
+# ---------- Sidebar ----------
 with st.sidebar:
-    if st.button("🗑️ Clear chat"):
-        st.session_state.messages = []
-
-# Show the conversation so far
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
-        if message.get("sources"):
-            show_sources(message["sources"])
-
-# Question box (disabled until documents are processed)
-question = st.chat_input(
-    "Ask a question about your documents...",
-    disabled=st.session_state.vector_store is None,
-)
-
-if question:
-    st.session_state.messages.append({"role": "user", "content": question})
-    with st.chat_message("user"):
-        st.markdown(question)
-
-    with st.chat_message("assistant"):
-        with st.spinner("Thinking... (can take up to a minute)"):
-            answer, sources = ask(question, st.session_state.vector_store, load_llm())
-        st.markdown(answer)
-        show_sources(sources)
-
-    st.session_state.messages.append(
-        {"role": "assistant", "content": answer, "sources": sources}
+    show(
+        '<div class="brand"><div class="brand-logo"><span class="mi">auto_awesome</span></div><div>'
+        '<div class="brand-title">KnowFlow AI</div>'
+        '<div class="brand-sub">Document intelligence</div></div></div>'
     )
+ 
+    for page, icon in PAGES.items():
+        active = st.session_state.page == page
+        st.button(page, icon=icon, key=f"nav_{page}", width="stretch",
+                  type="primary" if active else "secondary", on_click=go_to, args=(page,))
+ 
+    show('<hr class="side-hr">')
+ 
+    with st.container(horizontal=True, vertical_alignment="center", key="hist_label"):
+        show('<div class="side-label">Chat History</div>')
+        st.space("stretch")
+        st.button("", icon=":material/edit_square:", key="new_chat", help="New chat", on_click=new_chat)
+ 
+    for chat_id, chat in reversed(list(st.session_state.chats.items())):
+        if not chat["messages"]:
+            continue  # empty "New chat" entries are not listed
+        active = chat_id == st.session_state.current_chat and st.session_state.page == "Chat"
+        if st.button(chat["title"], key=f"chat_{chat_id}", width="stretch",
+                     type="primary" if active else "secondary"):
+            st.session_state.current_chat = chat_id
+            st.session_state.page = "Chat"
+            st.rerun()
+ 
+    initials = "".join(part[0] for part in USER_NAME.split()[:2]).upper()
+    show(f'<div class="user-card"><div class="user-avatar">{initials}</div>'
+         f'<div class="user-name">{safe(USER_NAME)}</div><span class="mi gear">settings</span></div>')
+ 
+ 
+# ---------- Page: Documents ----------
+def documents_page():
+    top_bar("Documents", "Upload, manage, and use your documents for Q&A", "upload_file")
+ 
+    for kind, text in st.session_state.notes:
+        if kind == "ok":
+            st.success(text)
+        else:
+            st.warning(text)
+    st.session_state.notes = []
+ 
+    # Big upload box: the whole box is the drop area
+    with st.container(key="dropzone"):
+        show(
+            '<div class="drop-icon"><span class="mi">cloud_upload</span></div>'
+            '<div class="drop-title">Upload PDF Documents</div>'
+            '<div class="drop-text">Drag and drop your PDFs here, or <b>click to browse</b></div>'
+            f'<div class="pills"><span>Up to {config.MAX_FILES} files</span>'
+            f'<span>Max {config.MAX_FILE_SIZE_MB} MB per file</span><span>PDF only</span></div>'
+        )
+        uploaded = st.file_uploader(
+            "Upload PDFs", type="pdf", accept_multiple_files=True, label_visibility="collapsed",
+            key=f"uploader_{st.session_state.uploader_key}",
+        )
+        if uploaded:
+            names = ", ".join(safe(f.name) for f in uploaded)
+            show(f'<div class="files-ready"><b>{len(uploaded)} file(s) ready:</b> {names}</div>')
+            if st.button("Process documents", icon=":material/bolt:", type="primary", key="process"):
+                existing = [(d["name"], d["data"]) for d in st.session_state.docs]
+                new_files = [(f.name, f.getvalue()) for f in uploaded]
+                # Check old + new together, so limits and duplicates cover the whole library
+                valid, errors = validate_files(existing + new_files)
+                added = valid[len(existing):] if valid else []
+ 
+                st.session_state.notes = [("warn", e) for e in errors]
+                if added:
+                    for name, data in added:
+                        st.session_state.docs.append({
+                            "name": name, "size_kb": round(len(data) / 1024, 1),
+                            "uploaded": now(), "data": data,
+                        })
+                    save_docs()
+                    with st.spinner("Reading, chunking and indexing your documents..."):
+                        rebuild_index()
+                    st.session_state.notes.append(("ok", f"Added {len(added)} document(s). Ready to chat!"))
+                st.session_state.uploader_key += 1  # clears the upload box
+                st.rerun()
+ 
+ 
+    docs = st.session_state.docs
+    stats = [
+        ("description", f"{len(docs)} / {config.MAX_FILES}", "Documents Uploaded"),
+        ("stacks", st.session_state.chunk_count, "Searchable Chunks"),
+        ("chat_bubble", len(st.session_state.chats), "Chats"),
+    ]
+    show('<div class="stats">' + "".join(
+        f'<div class="stat"><div class="stat-icon"><span class="mi">{icon}</span></div>'
+        f'<div><div class="num">{num}</div><div class="label">{label}</div></div></div>'
+        for icon, num, label in stats) + '</div>')
+ 
+    with st.container(horizontal=True, vertical_alignment="center", key="docs_head"):
+        show('<div class="section-title">Your Documents</div>')
+        st.space("stretch")
+        st.text_input("Search", placeholder="Search documents...", icon=":material/search:",
+                               label_visibility="collapsed", key="doc_search", width=300)
+ 
+    if not docs:
+        show('<div class="empty-card"><div class="empty-icon"><span class="mi">description</span></div>'
+             '<div class="empty-title">No documents yet</div>'
+             '<div class="empty-text">Upload PDF documents to start asking questions.</div></div>')
+        return
+ 
+    for index, doc in enumerate(docs):
+        with st.container(key=f"docrow_{index}"):
+            info_col, menu_col = st.columns([12, 1], vertical_alignment="center")
+            info_col.markdown(
+                f'<div class="doc-row"><span class="doc-icon"><span class="mi">picture_as_pdf</span></span>'
+                f'<span class="name">{safe(doc["name"])}</span>'
+                f'<span class="meta">{doc["size_kb"]} KB · Uploaded {doc["uploaded"]}</span>'
+                f'<span class="ok"><span class="mi">check</span> Indexed</span></div>',
+                unsafe_allow_html=True,
+            )
+            with menu_col.popover("", icon=":material/more_horiz:"):
+                if st.button("View", icon=":material/visibility:", key=f"view_{index}", width="stretch"):
+                    view_dialog(doc)
+                st.download_button("Download", doc["data"], file_name=doc["name"], mime="application/pdf",
+                                   icon=":material/download:", key=f"down_{index}", width="stretch")
+                if st.button("Remove", icon=":material/delete:", key=f"remove_{index}", width="stretch"):
+                    remove_dialog(index)
+ 
+    live_search("doc_search", "docrow_")
+ 
+ 
+@st.dialog("Document preview", width="large")
+def view_dialog(doc):
+    import pymupdf
+    pdf = pymupdf.open(stream=doc["data"], filetype="pdf")
+    st.caption(f'{doc["name"]} · {len(pdf)} page(s)')
+    for number, page in enumerate(pdf, start=1):
+        st.markdown(f"**Page {number}**")
+        st.text(page.get_text().strip() or "(no text on this page)")
+        if number == 3:
+            st.caption("Showing the first 3 pages.")
+            break
+ 
+ 
+@st.dialog(" ")
+def remove_dialog(index):
+    doc = st.session_state.docs[index]
+    show(f'<div class="confirm"><div class="confirm-icon"><span class="mi">delete</span></div>'
+         f'<div class="confirm-title">Remove Document?</div>'
+         f'<div class="confirm-text">Are you sure you want to remove<br>"{safe(doc["name"])}"?</div></div>')
+    cancel_col, remove_col = st.columns(2)
+    if cancel_col.button("Cancel", width="stretch"):
+        st.rerun()
+    if remove_col.button("Remove", type="primary", width="stretch", key="confirm_remove"):
+        st.session_state.docs.pop(index)
+        save_docs()
+        with st.spinner("Updating the search index..."):
+            rebuild_index()
+        st.rerun()
+ 
+ 
+# ---------- Page: History ----------
+def day_group(created_at):
+    """Today / Yesterday / Earlier, for grouping chats."""
+    days = (datetime.date.today() - created_at.date()).days
+    return "Today" if days == 0 else "Yesterday" if days == 1 else "Earlier"
+ 
+ 
+def open_chat(chat_id):
+    st.session_state.current_chat = chat_id
+    st.session_state.page = "Chat"
+ 
+ 
+@st.dialog(" ")
+def delete_chat_dialog(chat_id):
+    chat = st.session_state.chats[chat_id]
+    show(f'<div class="confirm"><div class="confirm-icon"><span class="mi">delete</span></div>'
+         f'<div class="confirm-title">Delete Chat?</div>'
+         f'<div class="confirm-text">Are you sure you want to delete<br>"{safe(chat["title"])}"?</div></div>')
+    cancel_col, delete_col = st.columns(2)
+    if cancel_col.button("Cancel", width="stretch"):
+        st.rerun()
+    if delete_col.button("Delete", type="primary", width="stretch", key="confirm_delete"):
+        del st.session_state.chats[chat_id]
+        save_chats()
+        if not st.session_state.chats:
+            new_chat()
+        elif chat_id == st.session_state.current_chat:
+            st.session_state.current_chat = list(st.session_state.chats)[-1]
+        st.session_state.page = "History"
+        st.rerun()
+ 
+ 
+@st.dialog("Rename chat")
+def rename_dialog(chat_id):
+    chat = st.session_state.chats[chat_id]
+    title = st.text_input("New name", value=chat["title"], max_chars=60)
+    if st.button("Save", type="primary", width="stretch") and title.strip():
+        chat["title"] = title.strip()
+        save_chats()
+        st.rerun()
+ 
+ 
+def history_page():
+    top_bar("History", "Your past conversations and document chats", "history")
+ 
+    # Only chats that have at least one question
+    chats = [(cid, c) for cid, c in reversed(list(st.session_state.chats.items())) if c["messages"]]
+ 
+    with st.container(horizontal=True, vertical_alignment="center", key="hist_head"):
+        st.text_input("Search", placeholder="Search conversations...", icon=":material/search:",
+                      label_visibility="collapsed", key="hist_search")
+        show(f'<div class="count-pill">{len(chats)} Chats</div>')
+ 
+    if not chats:
+        show('<div class="empty-card"><div class="empty-icon"><span class="mi">history</span></div>'
+             '<div class="empty-title">No conversations yet</div>'
+             '<div class="empty-text">Ask a question on the Chat page and it will show up here.</div></div>')
+        return
+ 
+    for group in ["Today", "Yesterday", "Earlier"]:
+        rows = [(cid, c) for cid, c in chats
+                if day_group(c.get("created_at", datetime.datetime.now())) == group]
+        if not rows:
+            continue
+        show(f'<div class="group-title">{group}</div>')
+        for chat_id, chat in rows:
+            created_at = chat.get("created_at", datetime.datetime.now())
+            when = chat["created"] if group != "Earlier" else created_at.strftime("%b %d")
+            preview = chat["messages"][0]["content"]
+            with st.container(key=f"histrow_{chat_id}"):
+                info_col, menu_col = st.columns([12, 1], vertical_alignment="center")
+                info_col.markdown(
+                    f'<div class="hist-item"><span class="hist-icon"><span class="mi">chat_bubble</span></span>'
+                    f'<span class="hist-text"><span class="title">{safe(chat["title"])}</span>'
+                    f'<span class="preview">{safe(preview[:90])}</span></span>'
+                    f'<span class="when">{when}</span></div>',
+                    unsafe_allow_html=True,
+                )
+                # Invisible button over the whole row: click anywhere to open the chat
+                st.button("Open", key=f"open_{chat_id}", on_click=open_chat, args=(chat_id,))
+                with menu_col.popover("", icon=":material/more_horiz:"):
+                    st.button("Open", icon=":material/chat:", key=f"menu_open_{chat_id}",
+                              width="stretch", on_click=open_chat, args=(chat_id,))
+                    if st.button("Rename", icon=":material/edit:", key=f"rename_{chat_id}", width="stretch"):
+                        rename_dialog(chat_id)
+                    if st.button("Delete", icon=":material/delete:", key=f"delete_{chat_id}", width="stretch"):
+                        delete_chat_dialog(chat_id)
+ 
+    live_search("hist_search", "histrow_")
+ 
+ 
+# ---------- Page: Chat ----------
+def chat_page():
+    top_bar("Chat", "Ask questions and get answers from your documents", "chat_bubble")
+    chat = st.session_state.chats[st.session_state.current_chat]
+ 
+    if st.session_state.vector_store is None:
+        with st.container(key="welcome"):
+            show('<div class="welcome-icon"><span class="mi">upload_file</span></div>'
+                 '<div class="welcome-title">Upload documents to start chatting</div>'
+                 '<div class="welcome-text">Add your PDFs on the Documents page, then come back '
+                 'and ask anything. Answers come with page references.</div>')
+            st.button("Upload documents", icon=":material/upload:", type="primary",
+                      on_click=go_to, args=("Documents",))
+        return
+ 
+    suggested = None
+    intro = st.empty()  # welcome + suggestions; cleared once a question is sent
+    if not chat["messages"]:
+        with intro.container(key="intro"):
+            show('<div class="welcome-icon">✦</div>'
+                 '<div class="welcome-title">Ask anything about your documents</div>'
+                 '<div class="welcome-text">Answers come only from your uploaded PDFs, '
+                 'with page references.</div>')
+            suggestions = ["Summarize the key points", "List the important dates",
+                           "Compare my documents"]
+            for column, text in zip(st.columns(3), suggestions):
+                if column.button(text, width="stretch"):
+                    suggested = text
+ 
+    for message in chat["messages"]:
+        show_message(message)
+ 
+    # Waiting for an answer? Then the last message is the user's question.
+    waiting = bool(chat["messages"]) and chat["messages"][-1]["role"] == "user"
+ 
+    # Step 1: take a new question (the box is locked while an answer is coming)
+    question = st.chat_input("Ask a question about your documents...", disabled=waiting) or suggested
+    if question and not waiting:
+        if not chat["messages"]:
+            chat["title"] = question[:40]  # first question becomes the chat title
+        chat["messages"].append({"role": "user", "content": question, "time": now()})
+        st.rerun()  # redraw at once: question shown, input box locked
+ 
+    # Step 2: answer the waiting question, then unlock the box
+    if waiting:
+        with st.spinner("Searching your documents and thinking..."):
+            answer, sources = ask(chat["messages"][-1]["content"], st.session_state.vector_store, load_llm())
+        chat["messages"].append({"role": "assistant", "content": answer,
+                                 "time": now(), "sources": sources})
+        save_chats()
+        st.rerun()  # redraw so the answer shows and the box unlocks
+ 
+ 
+# ---------- Show the selected page ----------
+if st.session_state.page == "Documents":
+    documents_page()
+elif st.session_state.page == "History":
+    history_page()
+else:
+    chat_page()
+ 

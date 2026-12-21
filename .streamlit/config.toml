@@ -1,2 +1,11 @@
 [server]
 maxUploadSize = 10
+ 
+[theme]
+base = "light"
+primaryColor = "#4E3B30"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#FAFAF9"
+textColor = "#1C1917"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+ 

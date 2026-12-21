@@ -2,3 +2,8 @@
 __pycache__/
 data/sample_documents/*.pdf
 .pytest_cache/
+data/uploads/
+data/documents.json
+data/chat_history.json
+data/uploads/
+data/documents.json
