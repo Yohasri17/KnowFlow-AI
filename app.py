@@ -19,7 +19,7 @@ from modules.rag_pipeline import build_index, ask
 # so visitors never see each other's chats or files (each visit stays private).
 SAVE_TO_DISK = not Path("/mount/src").exists()
 
-st.set_page_config(page_title="KnowFlow AI", page_icon="📚", layout="wide")
+st.set_page_config(page_title="KnowFlow AI", page_icon="assets/favicon.png", layout="wide")
 
 USER_NAME = "Yoha Sri"
 PAGES = {"Chat": ":material/chat_bubble:", "Documents": ":material/description:",
