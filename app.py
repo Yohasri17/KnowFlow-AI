@@ -194,7 +194,7 @@ if st.session_state.page != "History":
     css += '[class*="st-key-histrow_"]{display:none !important}'
 if st.session_state.page == "Chat":
     css += '[data-testid=stPopoverBody]{display:none !important}'
-for other in ("Chat", "Documents", "History"):
+for other in ("Documents", "History"):
     if other != st.session_state.page:
         css += f'.st-key-page_{other}{{display:none !important}}'
 st.html(f"<style>{css}</style>")
@@ -565,10 +565,13 @@ def chat_page():
 
 # ---------- Show the selected page ----------
 # Each page lives in its own box, so leftovers from another page can be hidden.
-with st.container(key=f"page_{st.session_state.page}"):
-    if st.session_state.page == "Documents":
+# Documents and History live in their own box, so their leftovers can be hidden.
+# Chat stays outside a box so its message field stays pinned at the bottom.
+if st.session_state.page == "Documents":
+    with st.container(key="page_Documents"):
         documents_page()
-    elif st.session_state.page == "History":
+elif st.session_state.page == "History":
+    with st.container(key="page_History"):
         history_page()
-    else:
-        chat_page()
+else:
+    chat_page()
