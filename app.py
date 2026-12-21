@@ -6,6 +6,7 @@ import html
 import json
 import uuid
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 from streamlit_js_eval import streamlit_js_eval
@@ -39,9 +40,14 @@ def load_llm():
 
 
 # ---------- Small helpers ----------
+def local_now():
+    """Current India time (Asia/Kolkata), even when the server runs in another time zone."""
+    return datetime.datetime.now(ZoneInfo("Asia/Kolkata")).replace(tzinfo=None)
+
+
 def now():
     """Current time like '3:14 PM'."""
-    return datetime.datetime.now().strftime("%I:%M %p").lstrip("0")
+    return local_now().strftime("%I:%M %p").lstrip("0")
 
 
 def safe(text):
@@ -66,7 +72,7 @@ def new_chat():
             return
     chat_id = uuid.uuid4().hex[:8]
     st.session_state.chats[chat_id] = {"title": "New chat", "messages": [], "created": now(),
-                                       "created_at": datetime.datetime.now()}
+                                       "created_at": local_now()}
     st.session_state.current_chat = chat_id
     st.session_state.page = "Chat"
 
@@ -114,7 +120,7 @@ def chats_to_json():
     chats = {}
     for chat_id, chat in st.session_state.chats.items():
         if chat["messages"]:
-            chats[chat_id] = {**chat, "created_at": chat.get("created_at", datetime.datetime.now()).isoformat()}
+            chats[chat_id] = {**chat, "created_at": chat.get("created_at", local_now()).isoformat()}
     return json.dumps(chats)
 
 
@@ -144,14 +150,18 @@ def load_chats():
 
 
 # ---------- Saving uploaded documents (kept after refresh) ----------
-UPLOAD_DIR = Path("data/uploads")
-DOCS_FILE = Path("data/documents.json")
+def docs_folder():
+    """Where PDFs are kept. Online, each visitor gets a private folder named by a random id."""
+    if SAVE_TO_DISK:
+        return Path("data")
+    return Path("data/visitors") / st.session_state.visitor_id
 
 
 def save_docs():
     """Keep each PDF in data/uploads/ and a list of them in data/documents.json."""
-    if not SAVE_TO_DISK:
+    if not SAVE_TO_DISK and "visitor_id" not in st.session_state:
         return
+    UPLOAD_DIR, DOCS_FILE = docs_folder() / "uploads", docs_folder() / "documents.json"
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     for doc in st.session_state.docs:
         (UPLOAD_DIR / doc["name"]).write_bytes(doc["data"])
@@ -165,8 +175,9 @@ def save_docs():
 
 def load_docs():
     """Read the saved PDFs back (empty if nothing was saved)."""
-    if not SAVE_TO_DISK:
+    if not SAVE_TO_DISK and "visitor_id" not in st.session_state:
         return []
+    UPLOAD_DIR, DOCS_FILE = docs_folder() / "uploads", docs_folder() / "documents.json"
     if not DOCS_FILE.exists():
         return []
     docs = []
@@ -197,10 +208,21 @@ if "chats" not in st.session_state:
 # Online: read this visitor's saved chats from their own browser (localStorage).
 BROWSER_KEY = "knowflow_chats"
 if not SAVE_TO_DISK and "browser_loaded" not in st.session_state:
-    saved = streamlit_js_eval(js_expressions=f"localStorage.getItem('{BROWSER_KEY}') || '{{}}'",
-                              key="read_browser_chats")
-    if saved is None:
+    # Ask the browser for its saved chats and its private visitor id (made once, kept forever).
+    answer = streamlit_js_eval(js_expressions=(
+        "(() => { if (!localStorage.getItem('knowflow_id')) "
+        "localStorage.setItem('knowflow_id', crypto.randomUUID().replace(/-/g, '')); "
+        f"return JSON.stringify({{id: localStorage.getItem('knowflow_id'), "
+        f"chats: localStorage.getItem('{BROWSER_KEY}') || '{{}}'}}); }})()"),
+        key="read_browser_chats")
+    if answer is None:
         st.stop()  # the browser answers in a moment, then the app runs again
+    answer = json.loads(answer)
+    saved = answer["chats"]
+    st.session_state.visitor_id = "".join(c for c in answer["id"] if c.isalnum())[:40] or "unknown"
+    # Bring back this visitor's own documents.
+    st.session_state.docs = load_docs()
+    st.session_state.needs_index = bool(st.session_state.docs)
     try:
         browser_chats = chats_from_json(saved)
     except (ValueError, KeyError):
@@ -449,7 +471,7 @@ def remove_dialog(index):
 # ---------- Page: History ----------
 def day_group(created_at):
     """Today / Yesterday / Earlier, for grouping chats."""
-    days = (datetime.date.today() - created_at.date()).days
+    days = (local_now().date() - created_at.date()).days
     return "Today" if days == 0 else "Yesterday" if days == 1 else "Earlier"
 
 
@@ -506,12 +528,12 @@ def history_page():
 
     for group in ["Today", "Yesterday", "Earlier"]:
         rows = [(cid, c) for cid, c in chats
-                if day_group(c.get("created_at", datetime.datetime.now())) == group]
+                if day_group(c.get("created_at", local_now())) == group]
         if not rows:
             continue
         show(f'<div class="group-title">{group}</div>')
         for chat_id, chat in rows:
-            created_at = chat.get("created_at", datetime.datetime.now())
+            created_at = chat.get("created_at", local_now())
             when = chat["created"] if group != "Earlier" else created_at.strftime("%b %d")
             preview = chat["messages"][0]["content"]
             with st.container(key=f"histrow_{chat_id}"):
