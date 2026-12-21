@@ -15,6 +15,10 @@ from modules.llm import get_llm
 from modules.validators import validate_files
 from modules.rag_pipeline import build_index, ask
  
+# On Streamlit Cloud the app lives in /mount/src. There we do NOT save to disk,
+# so visitors never see each other's chats or files (each visit stays private).
+SAVE_TO_DISK = not Path("/mount/src").exists()
+ 
 st.set_page_config(page_title="KnowFlow AI", page_icon="📚", layout="wide")
  
 USER_NAME = "Yoha Sri"
@@ -106,6 +110,8 @@ HISTORY_FILE = Path("data/chat_history.json")
  
 def save_chats():
     """Write all chats that have messages to data/chat_history.json."""
+    if not SAVE_TO_DISK:
+        return
     chats = {}
     for chat_id, chat in st.session_state.chats.items():
         if chat["messages"]:
@@ -116,6 +122,8 @@ def save_chats():
  
 def load_chats():
     """Read saved chats back (empty if there is no file yet)."""
+    if not SAVE_TO_DISK:
+        return {}
     if not HISTORY_FILE.exists():
         return {}
     chats = json.loads(HISTORY_FILE.read_text())
@@ -131,6 +139,8 @@ DOCS_FILE = Path("data/documents.json")
  
 def save_docs():
     """Keep each PDF in data/uploads/ and a list of them in data/documents.json."""
+    if not SAVE_TO_DISK:
+        return
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     for doc in st.session_state.docs:
         (UPLOAD_DIR / doc["name"]).write_bytes(doc["data"])
@@ -144,6 +154,8 @@ def save_docs():
  
 def load_docs():
     """Read the saved PDFs back (empty if nothing was saved)."""
+    if not SAVE_TO_DISK:
+        return []
     if not DOCS_FILE.exists():
         return []
     docs = []
