@@ -237,6 +237,12 @@ if not SAVE_TO_DISK and "browser_loaded" not in st.session_state:
 css = Path("assets/style.css").read_text()
 if st.session_state.theme == "dark":
     css += Path("assets/dark.css").read_text()
+# Steps shown while an answer is being made (Searching, Reading, ...).
+css += (".step{display:flex;align-items:center;gap:.6rem;font-size:14px;padding:.2rem 0}"
+        ".step.done{opacity:.55}.step .mi{font-size:18px}"
+        ".step-dot{width:10px;height:10px;margin:0 4px;border-radius:50%;background:#A47C64;"
+        "animation:step-pulse 1s ease-in-out infinite alternate}"
+        "@keyframes step-pulse{from{opacity:.25}to{opacity:1}}")
 # Hide leftovers from other pages while the app is busy (e.g. thinking).
 if st.session_state.page != "Documents":
     css += '.st-key-dropzone,[class*="st-key-docrow_"]{display:none !important}'
@@ -285,6 +291,32 @@ def show_message(message):
             f'{source_chips(message["sources"])}</div>'
             f'<div class="time-bot">{message["time"]}</div></div></div>'
         )
+ 
+ 
+def bot_box(content):
+    """An assistant bubble, used while the answer is still being made."""
+    return (f'<div class="row-bot"><div class="bot-avatar">✦</div>'
+            f'<div class="bubble-bot">{content}</div></div>')
+ 
+ 
+def answer_live(question):
+    """Answer a question, showing each step and then the text as it is written."""
+    box = st.empty()
+    steps = []
+ 
+    def on_step(message):
+        steps.append(message)
+        rows = "".join(f'<div class="step done"><span class="mi">check_circle</span>{safe(s)}</div>'
+                       for s in steps[:-1])
+        rows += f'<div class="step now"><span class="step-dot"></span>{safe(steps[-1])}...</div>'
+        box.markdown(bot_box(rows), unsafe_allow_html=True)
+ 
+    def on_text(text):
+        if text.strip():
+            box.markdown(bot_box(f'<div class="bot-text">{safe(text.strip())} ▌</div>'),
+                         unsafe_allow_html=True)
+ 
+    return ask(question, st.session_state.vector_store, load_llm, on_step, on_text)
  
  
 def set_theme(theme):
@@ -604,8 +636,7 @@ def chat_page():
  
     # Step 2: answer the waiting question, then unlock the box
     if waiting:
-        with st.spinner("Searching your documents and thinking..."):
-            answer, sources = ask(chat["messages"][-1]["content"], st.session_state.vector_store, load_llm())
+        answer, sources = answer_live(chat["messages"][-1]["content"])
         chat["messages"].append({"role": "assistant", "content": answer,
                                  "time": now(), "sources": sources})
         save_chats()

@@ -30,16 +30,26 @@ def build_index(files, embedding_model):
     return vector_store, len(chunks)
  
  
-def ask(question, vector_store, llm):
-    """Answer a question. Returns (answer_text, sources)."""
+def ask(question, vector_store, load_llm, on_step, on_text):
+    """Answer a question. Returns (answer_text, sources).
+ 
+    on_step(message) is called when a new step starts, on_text(text) while the answer is written.
+    """
     # Greetings get an instant reply, without searching the PDFs
     words = question.lower().strip(" .,!?")
     if words in SMALL_TALK:
         return SMALL_TALK[words], []
  
+    on_step("Searching your documents")
     results = search(vector_store, question)
+ 
+    on_step("Getting the AI model ready")
+    llm = load_llm()
+ 
+    pages = {(doc.metadata["doc_name"], doc.metadata["page"]) for doc, score in results}
+    on_step(f"Reading {len(pages)} matching page(s)")
     messages = build_messages(question, results)
-    answer = generate_answer(llm, messages)
+    answer = generate_answer(llm, messages, on_text)
  
     sources = []
     for doc, score in results:

@@ -3,7 +3,7 @@
  
 import torch
 import torch.nn.functional as F
-from transformers import pipeline
+from transformers import TextStreamer, pipeline
  
 import config
  
@@ -44,11 +44,26 @@ def get_llm():
     return llm
  
  
-def generate_answer(llm, messages):
+class LiveText(TextStreamer):
+    """Passes the answer to on_text(...) word by word while the LLM is writing it."""
+ 
+    def __init__(self, tokenizer, on_text):
+        super().__init__(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        self.on_text = on_text
+        self.text = ""
+ 
+    def on_finalized_text(self, text, stream_end=False):
+        self.text += text
+        self.on_text(self.text)
+ 
+ 
+def generate_answer(llm, messages, on_text=None):
     """Send chat messages to the LLM and return only its reply text."""
+    streamer = LiveText(llm.tokenizer, on_text) if on_text else None
     output = llm(
         messages,
         max_new_tokens=config.MAX_NEW_TOKENS,
+        streamer=streamer,
         do_sample=False,  # same question -> same answer (no randomness)
     )
     # output holds the whole conversation; the last message is the AI's reply
