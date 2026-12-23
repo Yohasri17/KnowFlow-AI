@@ -1,20 +1,26 @@
 # modules/prompts.py
 # Builds the instructions + context we send to the LLM.
- 
+
+import re
+
+# Greetings are answered in rag_pipeline.py, so the LLM only gets real questions.
+# Our model is small: it follows a few short rules better than a long list.
 SYSTEM_PROMPT = (
-    "You are KnowFlow AI, a friendly assistant that answers questions about the user's documents.\n"
+    "You answer questions using the document excerpts you are given.\n"
     "Rules:\n"
-    "1. If the user only sends a greeting or small talk (hi, hello, thanks, bye), "
-    "ignore the excerpts and reply with one short, warm, friendly sentence.\n"
-    "2. For any other question, use ONLY the document excerpts. Do not make up information. "
-    "Keep answers short and clear.\n"
-    "3. If the answer is not in the excerpts, reply exactly: "
-    "\"I couldn't find this in the uploaded documents.\"\n"
-    "4. Never guess if a person is male or female. Do not write he, she, his or her. "
-    "Always use the person's name instead."
+    "1. Use only facts from the excerpts. Keep the answer short and clear.\n"
+    "2. When you write about a person, use the person's name.\n"
+    "3. If the excerpts do not contain the answer, reply: "
+    "\"I couldn't find this in the uploaded documents.\""
 )
- 
- 
+
+
+def neutral(question):
+    """Swap he/she/his/her for "the person", because the LLM copies the words it reads."""
+    question = re.sub(r"\b(his|her)\b(?=\s+\w)", "the person's", question, flags=re.IGNORECASE)
+    return re.sub(r"\b(he|she|him|her|his|hers)\b", "the person", question, flags=re.IGNORECASE)
+
+
 def build_messages(question, results):
     """Build chat messages from the question and search results [(doc, score), ...]."""
     # Join the chunks into one context block, each labelled with its source
@@ -23,11 +29,10 @@ def build_messages(question, results):
         label = f"[{doc.metadata['doc_name']}, page {doc.metadata['page']}]"
         context_parts.append(f"{label}\n{doc.page_content}")
     context = "\n\n".join(context_parts)
- 
-    user_message = f"Document excerpts:\n{context}\n\nQuestion: {question}"
- 
+
+    user_message = f"Document excerpts:\n{context}\n\nQuestion: {neutral(question)}"
+
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_message},
     ]
- 

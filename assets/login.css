@@ -1,0 +1,42 @@
+/* assets/login.css - only the sign-in page uses this file */
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Unbounded:wght@500;600&display=swap");
+
+[data-testid="stSidebar"], [data-testid="stHeader"] { display: none; }
+[data-testid="stApp"] { background: #040A1C; }
+.kf-chip { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+.kf-chip canvas { display: block; width: 100%; height: 100%; }
+
+.st-key-login {
+  position: fixed; z-index: 2; left: 7vw; top: 50%; transform: translateY(-50%);
+  width: min(42vw, 720px) !important; gap: 2.2rem;
+}
+.lg-brand {
+  display: flex; align-items: center; gap: 14px; margin-bottom: 3rem;
+  font: 600 19px Unbounded, sans-serif; color: #F2F6FF;
+}
+.kf-logo { width: 60px; height: 60px; }
+.st-key-login .lg-title {
+  font: 600 clamp(30px, 3.1vw, 56px)/1.2 Unbounded, sans-serif; letter-spacing: -.03em;
+  color: #F2F6FF; margin: 0 0 1.4rem; padding: 0;
+}
+.st-key-login .lg-text { font: 400 17px/1.6 Inter, sans-serif; color: #B4C3E4; max-width: 30em; margin: 0; }
+
+.st-key-login .stButton button {
+  height: 54px; padding: 0 28px 0 11px; border: none; border-radius: 99px;
+  background: #FF7A3D; box-shadow: none; transition: background .15s;
+}
+.st-key-login .stButton button p { font: 600 17px Inter, sans-serif; color: #1D0A02; }
+/* Google's G in a white circle */
+.st-key-login .stButton button::before {
+  content: ""; flex: none; width: 34px; height: 34px; margin-right: 12px; border-radius: 50%;
+  background: #FFFFFF url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMCIgaGVpZ2h0PSIyMCIgdmlld0JveD0iMCAwIDQ4IDQ4Ij48cGF0aCBmaWxsPSIjRUE0MzM1IiBkPSJNMjQgOS41YzMuNSAwIDYuNyAxLjIgOS4yIDMuNmw2LjktNi45QzM1LjkgMi40IDMwLjUgMCAyNCAwIDE0LjYgMCA2LjUgNS40IDIuNiAxMy4ybDggNi4yQzEyLjQwMCAxMy43MDAgMTcuNzAwIDkuNTAwIDI0IDkuNTAweiIvPjxwYXRoIGZpbGw9IiM0Mjg1RjQiIGQ9Ik00NyAyNC41MDBjMC0xLjYwMC0uMi0zLjEwMC0uNC00LjUwMEgyNHY5aDEyLjkwMGMtLjYgMy0yLjMwMCA1LjUwMC00LjgwMCA3LjIwMGw3LjcwMCA2QzQ0LjQwMCAzOCA0NyAzMS44MDAgNDcgMjQuNTAweiIvPjxwYXRoIGZpbGw9IiNGQkJDMDUiIGQ9Ik0xMC41MDAgMjguNjAwYy0uNS0xLjUwMC0uOC0zLS44LTQuNjAwcy4zLTMuMTAwLjgtNC42MDBsLTgtNi4yMDBDLjkgMTYuNTAwIDAgMjAuMTAwIDAgMjRzLjkgNy41MDAgMi42MDAgMTAuODAweiIvPjxwYXRoIGZpbGw9IiMzNEE4NTMiIGQ9Ik0yNCA0OGM2LjUwMCAwIDExLjkwMC0yLjEwMCAxNS45MDAtNS44MDBsLTcuNzAwLTZjLTIuMjAwIDEuNTAwLTQuOTAwIDIuMzAwLTguMjAwIDIuMzAwLTYuMzAwIDAtMTEuNjAwLTQuMjAwLTEzLjUwMC05LjkwMGwtOCA2LjIwMEM2LjUwMCA0Mi42MDAgMTQuNjAwIDQ4IDI0IDQ4eiIvPjwvc3ZnPg==") center / 20px no-repeat;
+}
+.st-key-login .stButton button:hover { background: #FF935F; }
+.st-key-login .stButton button:focus-visible { outline: 3px solid #F2F6FF; outline-offset: 3px; }
+
+/* Phones and small windows: words on top, chip below */
+@media (max-width: 900px) {
+  .st-key-login { left: 1.5rem; top: 2.2rem; transform: none; width: calc(100vw - 3rem) !important; gap: 1.6rem; }
+  .lg-brand { margin-bottom: 1.8rem; }
+  .st-key-login .lg-text { font-size: 16px; }
+}

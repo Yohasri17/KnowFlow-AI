@@ -2,6 +2,7 @@
 # KnowFlow AI - Streamlit web app (run: streamlit run app.py)
  
 import datetime
+import hashlib
 import html
 import json
 import uuid
@@ -14,6 +15,8 @@ from streamlit_js_eval import streamlit_js_eval
 import config
 from modules.embeddings import get_embedding_model
 from modules.llm import get_llm
+from modules.login_page import show_login_page
+from modules.chip import LOGO, show_chip
 from modules.validators import validate_files
 from modules.rag_pipeline import build_index, ask
  
@@ -23,9 +26,19 @@ SAVE_TO_DISK = not Path("/mount/src").exists()
  
 st.set_page_config(page_title="KnowFlow AI", page_icon="assets/favicon.png", layout="wide")
  
-USER_NAME = "Yoha Sri"
 PAGES = {"Chat": ":material/chat_bubble:", "Documents": ":material/description:",
          "History": ":material/history:"}
+ 
+ 
+# ---------- Login (Sign in with Google) ----------
+if not st.user.get("is_logged_in"):
+    show_login_page()
+    st.stop()  # nothing below runs until the person signs in
+ 
+USER_EMAIL = st.user.email.lower()
+USER_NAME = st.user.get("name") or USER_EMAIL
+# A private code made from the email. It keeps each account's chats and files apart.
+USER_ID = hashlib.sha256(USER_EMAIL.encode()).hexdigest()[:40]
  
  
 # ---------- Models (loaded once, then reused) ----------
@@ -151,16 +164,14 @@ def load_chats():
  
 # ---------- Saving uploaded documents (kept after refresh) ----------
 def docs_folder():
-    """Where PDFs are kept. Online, each visitor gets a private folder named by a random id."""
+    """Where PDFs are kept. Online, each account gets its own private folder."""
     if SAVE_TO_DISK:
         return Path("data")
-    return Path("data/visitors") / st.session_state.visitor_id
+    return Path("data/visitors") / USER_ID
  
  
 def save_docs():
     """Keep each PDF in data/uploads/ and a list of them in data/documents.json."""
-    if not SAVE_TO_DISK and "visitor_id" not in st.session_state:
-        return
     UPLOAD_DIR, DOCS_FILE = docs_folder() / "uploads", docs_folder() / "documents.json"
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     for doc in st.session_state.docs:
@@ -175,8 +186,6 @@ def save_docs():
  
 def load_docs():
     """Read the saved PDFs back (empty if nothing was saved)."""
-    if not SAVE_TO_DISK and "visitor_id" not in st.session_state:
-        return []
     UPLOAD_DIR, DOCS_FILE = docs_folder() / "uploads", docs_folder() / "documents.json"
     if not DOCS_FILE.exists():
         return []
@@ -196,7 +205,7 @@ if "chats" not in st.session_state:
     st.session_state.chats = load_chats()  # {id: {"title", "messages", "created", "created_at"}}
     st.session_state.notes = []          # messages to show after a page refresh
     st.session_state.uploader_key = 0
-    st.session_state.theme = "light"
+    st.session_state.theme = "dark"
     if st.session_state.chats:
         # Continue the most recent chat after a refresh
         st.session_state.current_chat = list(st.session_state.chats)[-1]
@@ -205,24 +214,19 @@ if "chats" not in st.session_state:
         new_chat()
     st.session_state.needs_index = bool(st.session_state.docs)
  
-# Online: read this visitor's saved chats from their own browser (localStorage).
-BROWSER_KEY = "knowflow_chats"
+# Online: read this account's saved chats from the browser (localStorage).
+BROWSER_KEY = f"knowflow_chats_{USER_ID}"
 if not SAVE_TO_DISK and "browser_loaded" not in st.session_state:
-    # Ask the browser for its saved chats and its private visitor id (made once, kept forever).
-    answer = streamlit_js_eval(js_expressions=(
-        "(() => { if (!localStorage.getItem('knowflow_id')) "
-        "localStorage.setItem('knowflow_id', crypto.randomUUID().replace(/-/g, '')); "
-        f"return JSON.stringify({{id: localStorage.getItem('knowflow_id'), "
-        f"chats: localStorage.getItem('{BROWSER_KEY}') || '{{}}'}}); }})()"),
+    # Chats saved before login existed move once to the first account that signs in.
+    saved = streamlit_js_eval(js_expressions=(
+        "(() => { const old = localStorage.getItem('knowflow_chats'); "
+        f"if (old && !localStorage.getItem('{BROWSER_KEY}')) "
+        f"localStorage.setItem('{BROWSER_KEY}', old); "
+        "localStorage.removeItem('knowflow_chats'); "
+        f"return localStorage.getItem('{BROWSER_KEY}') || '{{}}'; }})()"),
         key="read_browser_chats")
-    if answer is None:
+    if saved is None:
         st.stop()  # the browser answers in a moment, then the app runs again
-    answer = json.loads(answer)
-    saved = answer["chats"]
-    st.session_state.visitor_id = "".join(c for c in answer["id"] if c.isalnum())[:40] or "unknown"
-    # Bring back this visitor's own documents.
-    st.session_state.docs = load_docs()
-    st.session_state.needs_index = bool(st.session_state.docs)
     try:
         browser_chats = chats_from_json(saved)
     except (ValueError, KeyError):
@@ -240,9 +244,15 @@ if st.session_state.theme == "dark":
 # Steps shown while an answer is being made (Searching, Reading, ...).
 css += (".step{display:flex;align-items:center;gap:.6rem;font-size:14px;padding:.2rem 0}"
         ".step.done{opacity:.55}.step .mi{font-size:18px}"
-        ".step-dot{width:10px;height:10px;margin:0 4px;border-radius:50%;background:#A47C64;"
+        ".step-dot{width:10px;height:10px;margin:0 4px;border-radius:50%;background:#FF7A3D;"
         "animation:step-pulse 1s ease-in-out infinite alternate}"
         "@keyframes step-pulse{from{opacity:.25}to{opacity:1}}")
+# Sign out button sits at the right end of the name bar.
+css += ('.st-key-logout{position:fixed;bottom:.75rem;left:220px;width:40px !important;z-index:5}'
+        '[data-testid="stSidebar"][data-collapsed="true"] .st-key-logout{display:none}'
+        '.st-key-logout button{background:transparent !important;border:none !important}'
+        '[class*="_browser_chats"]{position:absolute !important;height:0 !important;overflow:hidden}'
+        '.user-name{margin-right:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}')
 # Hide leftovers from other pages while the app is busy (e.g. thinking).
 if st.session_state.page != "Documents":
     css += '.st-key-dropzone,[class*="st-key-docrow_"]{display:none !important}'
@@ -286,7 +296,7 @@ def show_message(message):
         )
     else:
         show(
-            f'<div class="row-bot"><div class="bot-avatar">✦</div><div>'
+            f'<div class="row-bot"><div class="bot-avatar">{LOGO}</div><div>'
             f'<div class="bubble-bot"><div class="bot-text">{safe(message["content"])}</div>'
             f'{source_chips(message["sources"])}</div>'
             f'<div class="time-bot">{message["time"]}</div></div></div>'
@@ -295,7 +305,7 @@ def show_message(message):
  
 def bot_box(content):
     """An assistant bubble, used while the answer is still being made."""
-    return (f'<div class="row-bot"><div class="bot-avatar">✦</div>'
+    return (f'<div class="row-bot"><div class="bot-avatar">{LOGO}</div>'
             f'<div class="bubble-bot">{content}</div></div>')
  
  
@@ -348,7 +358,7 @@ def top_bar(title, subtitle=None, icon=None):
 # ---------- Sidebar ----------
 with st.sidebar:
     show(
-        '<div class="brand"><div class="brand-logo"><span class="mi">auto_awesome</span></div><div>'
+        f'<div class="brand"><div class="brand-logo">{LOGO}</div><div>'
         '<div class="brand-title">KnowFlow AI</div>'
         '<div class="brand-sub">Document intelligence</div></div></div>'
     )
@@ -377,7 +387,8 @@ with st.sidebar:
  
     initials = "".join(part[0] for part in USER_NAME.split()[:2]).upper()
     show(f'<div class="user-card"><div class="user-avatar">{initials}</div>'
-         f'<div class="user-name">{safe(USER_NAME)}</div><span class="mi gear">settings</span></div>')
+         f'<div class="user-name">{safe(USER_NAME)}</div></div>')
+    st.button("", icon=":material/logout:", key="logout", help="Sign out", on_click=st.logout)
  
  
 # ---------- Page: Documents ----------
@@ -598,8 +609,8 @@ def chat_page():
  
     if st.session_state.vector_store is None:
         with st.container(key="welcome"):
-            show('<div class="welcome-icon"><span class="mi">upload_file</span></div>'
-                 '<div class="welcome-title">Upload documents to start chatting</div>'
+            show_chip()
+            show('<div class="welcome-title">Upload documents to start chatting</div>'
                  '<div class="welcome-text">Add your PDFs on the Documents page, then come back '
                  'and ask anything. Answers come with page references.</div>')
             st.button("Upload documents", icon=":material/upload:", type="primary",
@@ -610,8 +621,8 @@ def chat_page():
     intro = st.empty()  # welcome + suggestions; cleared once a question is sent
     if not chat["messages"]:
         with intro.container(key="intro"):
-            show('<div class="welcome-icon">✦</div>'
-                 '<div class="welcome-title">Ask anything about your documents</div>'
+            show_chip()
+            show('<div class="welcome-title">Ask anything about your documents</div>'
                  '<div class="welcome-text">Answers come only from your uploaded PDFs, '
                  'with page references.</div>')
             suggestions = ["Summarize the key points", "List the important dates",

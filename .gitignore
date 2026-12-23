@@ -8,3 +8,5 @@ data/chat_history.json
 data/uploads/
 data/documents.json
 data/visitors/
+
+.streamlit/secrets.toml
