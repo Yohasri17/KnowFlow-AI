@@ -18,6 +18,7 @@ from modules.embeddings import get_embedding_model
 from modules.global_document import build_global_store, load_pdf_bytes
 from modules.llm import get_llm
 from modules.login_page import show_login_page
+from modules.answer_job import AnswerJob
 from modules.chip import LOGO, show_chip
 from modules.validators import validate_files
 from modules.rag_pipeline import build_index, ask
@@ -336,6 +337,10 @@ if "use_global" not in st.session_state:
 GLOBAL_PDF = load_pdf_bytes()  # stays on the server; None if the owner has not added one
 
 
+if "jobs" not in st.session_state:
+    st.session_state.jobs = {}  # {chat id: the answer that is being written}
+ 
+ 
 def global_on():
     return GLOBAL_PDF is not None and st.session_state.use_global
 
@@ -483,26 +488,46 @@ def bot_box(content):
             f'<div class="bubble-bot">{content}</div></div>')
  
  
-def answer_live(question):
-    """Answer a question, showing each step and then the text as it is written."""
-    box = st.empty()
-    steps = []
- 
-    def on_step(message):
-        steps.append(message)
-        rows = "".join(f'<div class="step done"><span class="mi">check_circle</span>{safe(s)}</div>'
-                       for s in steps[:-1])
-        rows += f'<div class="step now"><span class="step-dot"></span>{safe(steps[-1])}...</div>'
-        box.markdown(bot_box(rows), unsafe_allow_html=True)
- 
-    def on_text(text):
-        if text.strip():
-            box.markdown(bot_box(f'<div class="bot-text">{answer_html(text.strip())} ▌</div>'),
-                         unsafe_allow_html=True)
- 
+def start_answer(chat_id, question):
+    """Begin an answer in the background. It goes on when the visitor opens another page."""
+    store = st.session_state.vector_store
     # Switched off = the built-in document is never searched
     load_global = (lambda: load_global_store(GLOBAL_PDF)) if global_on() else None
-    return ask(question, st.session_state.vector_store, load_llm, on_step, on_text, load_global)
+    job = AnswerJob(lambda on_step, on_text: ask(question, store, load_llm, on_step, on_text, load_global))
+    st.session_state.jobs[chat_id] = job
+    job.start()
+    job.join(0.4)  # quick answers, like a greeting, are ready at once
+ 
+ 
+def collect_answers():
+    """Put finished answers into their chats, on whichever page the visitor is."""
+    for chat_id, job in list(st.session_state.jobs.items()):
+        chat = st.session_state.chats.get(chat_id)
+        if chat is None:  # the chat was deleted
+            job.stopped = True
+        elif job.result:
+            answer, sources = job.result
+            chat["messages"].append({"role": "assistant", "content": answer,
+                                     "time": now(), "sources": sources})
+            save_chats()
+        else:
+            continue
+        del st.session_state.jobs[chat_id]
+ 
+ 
+@st.fragment(run_every=0.4)
+def watch_answer(chat_id):
+    """Show the steps and then the text while it is written. Only this part is redrawn."""
+    job = st.session_state.jobs.get(chat_id)
+    if job is None or job.result:
+        st.rerun()  # ready: redraw the page with the finished answer and unlock the box
+    if job.text.strip():
+        show(bot_box(f'<div class="bot-text">{answer_html(job.text.strip())} ▌</div>'))
+        return
+    steps = list(job.steps) or ["Starting"]
+    rows = "".join(f'<div class="step done"><span class="mi">check_circle</span>{safe(s)}</div>'
+                   for s in steps[:-1])
+    show(bot_box(rows + f'<div class="step now"><span class="step-dot"></span>{safe(steps[-1])}...</div>'))
  
  
 def set_theme(theme):
@@ -865,13 +890,16 @@ def chat_page():
     with st.bottom:
         st.chat_input("Ask a question...", disabled=waiting, key="question_box", on_submit=add_question)
  
-    # Answer the waiting question, then unlock the box
     if waiting:
-        answer, sources = answer_live(chat["messages"][-1]["content"])
-        chat["messages"].append({"role": "assistant", "content": answer,
-                                 "time": now(), "sources": sources})
-        save_chats()
-        st.rerun()  # redraw so the answer shows and the box unlocks
+        chat_id = st.session_state.current_chat
+        if chat_id not in st.session_state.jobs:
+            start_answer(chat_id, chat["messages"][-1]["content"])
+        if st.session_state.jobs[chat_id].result:
+            st.rerun()
+        watch_answer(chat_id)
+ 
+ 
+collect_answers()
  
  
 # ---------- Show the selected page ----------

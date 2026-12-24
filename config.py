@@ -8,8 +8,8 @@ MAX_TOTAL_SIZE_MB = 25     # all PDFs together
 MAX_TOTAL_PAGES = 200      # all pages together
 
 # --- Chunking ---
-CHUNK_SIZE = 800           # characters per chunk
-CHUNK_OVERLAP = 100        # characters shared between neighbouring chunks
+CHUNK_SIZE = 500           # characters per chunk
+CHUNK_OVERLAP = 80         # characters shared between neighbouring chunks
 
 # --- Search ---
 TOP_K = 3                  # how many chunks to send to the LLM

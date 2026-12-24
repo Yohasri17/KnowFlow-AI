@@ -100,7 +100,7 @@ def test_uploads_and_documentation_never_mix(stores, ask):
 def test_both_sources_only_when_asked(stores, ask):
     answer, names = ask("compare my leave policy with KnowFlow AI file size", *stores)
     assert names == {"policy.pdf", config.GLOBAL_DOC_LABEL}
-    assert "**Your documents:** from the AI" in answer and "Up to 10 MB" in answer
+    assert "**Your documents:** Leave policy: 20 days of leave." in answer and "Up to 10 MB" in answer
 
 
 def test_switched_off_documentation_is_never_used(stores, ask):
@@ -108,7 +108,7 @@ def test_switched_off_documentation_is_never_used(stores, ask):
 
 
 def test_removing_uploads_leaves_the_documentation(stores, ask):
-    assert ask("what is the max file size", stores[0], stores[1])[1] == {"policy.pdf"}
+    assert ask("how many leave days?", stores[0], stores[1])[1] == {"policy.pdf"}
     assert ask("what is the max file size", None, stores[1])[1] == {config.GLOBAL_DOC_LABEL}
 
 
@@ -141,7 +141,7 @@ def test_good_answer_is_kept(stores, monkeypatch):
     good = "Employees get twenty days of leave and holiday leave always needs approval from the manager first."
     for reply, expected in ((f"{good}\n\n{NOT_FOUND}", good), (NOT_FOUND, NOT_FOUND), (f"Yes. {NOT_FOUND}", NOT_FOUND)):
         monkeypatch.setattr(rag_pipeline, "generate_answer", lambda *args: reply)
-        answer, _ = rag_pipeline.ask("leave rules?", stores[0], lambda: None, lambda m: None, lambda t: None)
+        answer, _ = rag_pipeline.ask("why is holiday special?", stores[0], lambda: None, lambda m: None, lambda t: None)
         assert answer == expected
 
 

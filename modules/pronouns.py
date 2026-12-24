@@ -17,6 +17,7 @@ def person_in(question, excerpts):
     words = (match.group(1) or match.group(2)).lower().split() if match else []
     if words and words[0] in ("the", "this", "that", "these", "a", "an", "my", "your", "our"):
         return None  # "about the policy" is not a person
+    excerpts = re.sub(r"\S*[@/]\S*", " ", excerpts)  # without email addresses and links
     # A name is always written with a capital letter in the PDF
     names = [word.title() for word in words
              if re.search(rf"\b{word}", excerpts, re.IGNORECASE) and not re.search(rf"\b{word}\b", excerpts)]

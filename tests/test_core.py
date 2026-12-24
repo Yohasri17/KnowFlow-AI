@@ -32,7 +32,7 @@ def test_chunks_respect_size_and_keep_labels():
     chunks = chunk_pages([{"doc_name": "a.pdf", "page": 3, "text": long_text}])
     assert len(chunks) > 1
     assert all(len(c.page_content) <= config.CHUNK_SIZE for c in chunks)
-    assert chunks[0].metadata == {"doc_name": "a.pdf", "page": 3}
+    assert chunks[0].metadata == {"doc_name": "a.pdf", "page": 3, "heading": ""}
 
 
 def test_validator_accepts_good_pdf():

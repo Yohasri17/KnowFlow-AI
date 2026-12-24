@@ -7,7 +7,10 @@ import config
 from modules.pdf_loader import load_pdf
 from modules.chunking import chunk_pages
 from modules.global_document import first_lines, search_global, write_answer
-from modules.vector_store import build_vector_store, search
+from modules.evidence import (best_sentences, can_answer, named_section, search_uploads, split_sentences,
+                              vocabulary, with_next)
+from modules.questions import QUESTION_WORDS, expand, fix_spelling, root, split_questions, topic_words, VAGUE
+from modules.vector_store import build_vector_store
 from modules.pronouns import fix_pronouns, fix_while_writing
 from modules.prompts import NOT_FOUND, build_messages
 from modules.llm import generate_answer
@@ -16,6 +19,7 @@ from modules.llm import generate_answer
 HELLO = "Hello! 👋 How can I help you with your documents today?"
 THANKS = "You're welcome! 😊 Ask me anything else about your documents."
 BYE = "Goodbye! 👋 Have a great day, and come back anytime."
+MORE = "What would you like to know? Ask me anything about your documents."
 OKAY = "Okay! 👍 Let me know what you'd like to ask next."
 ASSISTANT = ("I'm KnowFlow AI, an AI assistant. I answer questions from PDF documents and show the pages "
              "I used. Upload your own PDFs on the Documents page, or ask me how this application works.")
@@ -33,6 +37,8 @@ REACTION = (r"(o+k+(a+y+|e+y*|i+e*)?|k+|h*m+|a+h+|o+h+|wo+w+|ye+s+|ye+a+h*|y[eu]
             r"got it|i see|i understand|sounds good|good job|well done|very good|very nice|not now|nothing|lol|ha(ha)+)")
 JUST_REACTING = re.compile(rf"{REACTION}( (and |then |so )?{REACTION})*( (then|bro|now|really))?")
 JUST_THANKING = re.compile(rf"({REACTION} )+(thanks|thank you|thank u|thx|ty)( so much| a lot)?|thx|thanks a lot|many thanks")
+
+GOING_ON = re.compile(rf"({REACTION} )*(and|then|so|next|what|huh|more|what else|and then|so what|anything else|tell me|tell me more|go on|continue)")
 
 ASKS_ASSISTANT = re.compile(
     r"(hi |hey |hello )?(who|what|wat) (are|r) (you|u)( exactly)?|(introduce|tell me about|about) (you|yourself|your ?self)"
@@ -53,8 +59,8 @@ FILLER = r"( an?| the| short| brief| quick| summary| overview| intro| introducti
 PERSON = r"( he| she| him| her| them| person|( his| her| their)( professional)? (profile|background|bio))"
 WHOLE = r"( key points?| main points?| everything| all| it| this| (this |my |these |uploaded )*(documents?|docs?|pdfs?|files?|resumes?))"
 MAIN_TOPICS = re.compile(r"(list |show |what are |give me )?(the |all )?(main |key |important )?topics( covered)?")
-WHAT_ABOUT = re.compile(r"what(?: is|'s|s| are) (this|it|these|the)( (documents?|pdfs?|files?))? about")
-ABOUT_PERSON = re.compile(rf"{START}{FILLER}{PERSON}|who (is|are)( the)?{PERSON}|(his|her|their)( professional)? (profile|background|bio)")
+WHAT_ABOUT = re.compile(r"what(?: is|'s|s) (this|it)|what(?: is|'s|s| are) (this|it|these|the)( (documents?|pdfs?|files?))? about")
+ABOUT_PERSON = re.compile(rf"what(?: is| does| do)? (?:he|she|they)(?: do| does| doing)?|{START}{FILLER}{PERSON}|who (is|are)( the)?{PERSON}|(his|her|their)( professional)? (profile|background|bio)")
 ABOUT_DOCUMENT = re.compile(rf"{START}{FILLER}{WHOLE}|summary|summari[sz]e|overview")
 WHO_IS = re.compile(r"who(?: is|'s|s) ([\w.]+(?: [\w.]+)?)")
 ABOUT_NAME = re.compile(r"(?:tell|say|talk|explain)?(?: me| us)? ?about ([\w.]+(?: [\w.]+)?)")
@@ -65,7 +71,6 @@ BROAD_QUESTIONS = [  # (pattern, clearer question for the LLM)
     (WHAT_ABOUT, "What are these excerpts about? Answer in one or two sentences."),
     (ABOUT_DOCUMENT, "Write a short summary of the main points of these excerpts in 3 to 5 sentences."),
 ]
-SHORT_WORDS = {"abt": "about", "exp": "experience", "edu": "education", "certs": "certifications"}
 
 
 def build_index(files, embedding_model):
@@ -111,8 +116,8 @@ def split_topics(question):
     return mine or question, app or question
 
 
-def first_chunks(store, count=4):
-    """The opening chunks of a store, taking turns between its documents."""
+def first_chunks(store, size=2400):
+    """The opening chunks of a store, taking turns between its documents, up to a total size."""
     chunks = [store.docstore.search(store.index_to_docstore_id[i]) for i in range(store.index.ntotal)]
     turns, seen = [], {}
     for position, doc in enumerate(chunks):
@@ -120,28 +125,130 @@ def first_chunks(store, count=4):
         seen[name] = seen.get(name, 0) + 1
         turns.append((seen[name], position, doc))  # 1st chunk of every document, then every 2nd...
     turns.sort(key=lambda item: item[:2])
-    return [(doc, 0.0) for _, _, doc in turns[:max(count, len(seen))]]
+    picked, used = [], 0
+    for turn, _, doc in turns:
+        if turn > 1 and used + len(doc.page_content) > size:
+            break
+        picked.append((doc, 0.0))
+        used += len(doc.page_content)
+    return picked
 
 
-def find_chunks(question, user_store):
-    """Pick the chunks of the user's PDFs to read. Returns (chunks, question for the LLM)."""
+def tidy(question, store):
+    """Turn a quickly typed question into clear ones: "who meera? wht she do" -> ["who is meera"]."""
+    question = fix_spelling(expand(question), vocabulary(store))
+    parts, person = [], None
+    split = split_questions(question)
+    if any(topic_words(part) <= VAGUE and not broad_task(part, store) for part in split):
+        split = [question]  # "when and where is the event": one part needs the other to make sense
+    for part in split:
+        part = re.sub(rf"^who (?!{QUESTION_WORDS}|has\b|have\b)(\w+)$", r"who is \1", part, flags=re.IGNORECASE)
+        named = WHO_IS.fullmatch(clean(part))
+        if named:
+            person = named.group(1)
+        elif person and ABOUT_PERSON.fullmatch(clean(part)):
+            continue  # the answer to "who is meera" also says what she does
+        elif person:
+            part = re.sub(r"\b(he|she|him|her|they|them)\b", person, part, flags=re.IGNORECASE)
+        parts.append(part)
+    return parts
+
+
+def broad_task(question, store):
+    """Broad questions read the start of the documents. Returns a clearer question for the LLM, or None."""
     words = clean(question)
     for pattern, task in BROAD_QUESTIONS:
         if pattern.fullmatch(words) or pattern.fullmatch(" " + words):
-            return first_chunks(user_store), task
+            return task
+    # "who is meera" and "about meera", when a document opens with that name, like a resume
+    who = WHO_IS.fullmatch(words) or ABOUT_NAME.fullmatch(words)
+    if who and any(who.group(1).split()[0] in doc.page_content[:40].lower()
+                   for doc, _ in first_chunks(store, size=0)):
+        return (f"Who is {who.group(1).title()}? Describe the role, experience and skills "
+                "in 2 to 3 sentences. Do not write he or she.")
+    return None
 
-    results = search(user_store, question)
-    who = WHO_IS.fullmatch(words)
-    about = ABOUT_NAME.fullmatch(words)
-    if about and any(about.group(1) in doc.page_content[:60].lower() for doc, _ in first_chunks(user_store)):
-        who = about  # a PDF that opens with this name, like a resume
-    if who:
-        text = " ".join(doc.page_content.lower() for doc, _ in results)
-        if not any(part in text for part in who.group(1).split() if len(part) > 2):
-            return [], question  # this person is in none of the documents
-        question = (f"Who is {who.group(1).title()}? Describe the role, experience and skills "
-                    "in 2 to 3 sentences. Do not write he or she.")
-    return results, question
+
+def answer_from_uploads(question, store, llm, on_text):
+    """Answer one question from the uploaded PDFs. Returns (answer, chunks used)."""
+    task = broad_task(question, store)
+    if task:
+        results = first_chunks(store)
+        answer = write(llm, task, question, results, on_text)
+        return (answer, results) if answer != NOT_FOUND else (NOT_FOUND, [])
+
+    section = named_section(store, question)
+    if section:  # "projects?" or "sick leave": show that part of the PDF
+        return as_text([text for doc in section for text in split_sentences(doc)]), [(doc, 0.0) for doc in section]
+
+    results = search_uploads(store, question, config.TOP_K)
+    sentences = best_sentences(store, question, results)
+    if not sentences or (sentences[0][1] == 0 and sentences[0][0] > 1.45):
+        return NOT_FOUND, []  # nothing in the PDFs is about this, so the LLM cannot make something up
+    score, share, best, _ = sentences[0]
+    explain = re.match(r"why\b|how\b(?! (many|much|long|old|big|heavy|often|far|tall))|what is .* for$|explain", question.lower())
+    if share >= (0.9 if explain else 0.35) and score < 0.6 and can_answer(question, best):  # clearly the answer: quote it, word for word
+        clear = [row for row in sentences[:2] if row[0] < score + 0.25]
+        if explain:  # "Bees are in danger. The main reasons are ..."
+            both = with_next(sentences[0][2], sentences[0][3])
+            return as_text(both), [(sentences[0][3], 0.0)]
+        clear.sort(key=lambda row: [doc.page_content for doc, _ in results].index(row[3].page_content))
+        return as_text([row[2] for row in clear]), [(row[3], 0.0) for row in clear]
+    answer = write(llm, question, question, results, on_text)
+    answer, used = check(answer, question, sentences, vocabulary(store))
+    if answer == NOT_FOUND:
+        return NOT_FOUND, []
+    return answer, ([(used, 0.0)] if used else results)
+
+
+def as_text(sentences):
+    """Quoted sentences as an answer: a list when there are many."""
+    if len(sentences) > 2:
+        return "\n".join(f"- {sentence}" for sentence in sentences)
+    return " ".join(text if text[-1] in ".!?" else f"{text}." for text in sentences)
+
+
+def write(llm, llm_question, question, results, on_text):
+    """Let the LLM write an answer from these chunks."""
+    excerpts = " ".join(doc.page_content for doc, _ in results)
+
+    def show(text):
+        text = text.split("\n\nI couldn")[0]
+        if len(text.split()) > 12:  # short answers are checked first, see check()
+            on_text(fix_while_writing(text, question, excerpts))
+
+    answer = generate_answer(llm, build_messages(llm_question, results), show)
+    answer = fix_pronouns(answer, question, excerpts)
+    # Sometimes the LLM adds the "not found" sentence after a good answer: keep the answer
+    start = answer.split(NOT_FOUND.rstrip("."))[0].strip()
+    if start != answer:
+        return start if len(start.split()) >= 12 else NOT_FOUND
+    return answer
+
+
+def check(answer, question, sentences, words):
+    """Compare the LLM's answer with the sentences that fit the question best.
+
+    Returns (answer, chunk it came from or None). Our small LLM often picks a wrong number, or says
+    yes, no or "not found" too quickly. Then the PDF's own sentence is the better answer.
+    """
+    score, share, sentence, chunk = sentences[0]
+    if answer == NOT_FOUND:
+        return NOT_FOUND, None
+    # "Yes, it works with Alexa": no PDF has the word Alexa, so the LLM made this up
+    known = {root(word) for word in words}
+    if any(len(word) > 3 and word not in known and re.search(rf"\b{word}", answer.lower())
+           for word in topic_words(question)):
+        return NOT_FOUND, None
+    short = re.sub(r"^(yes|no)\b[\s,.]*", "", answer, flags=re.IGNORECASE).strip(" .")
+    if len(short.split()) > 12:
+        return answer, None
+    for _, _, text, doc in sentences:
+        if short and re.search(rf"\b{re.escape(short.lower())}\b", text.lower()):
+            return as_text([text]), doc  # show the whole sentence instead of only "10 days"
+    if share and can_answer(question, sentence):
+        return as_text([sentence]), chunk
+    return answer, None
 
 
 def find_lines(question, global_store):
@@ -178,17 +285,18 @@ def ask(question, vector_store, load_llm, on_step, on_text, load_global=None):
         return THANKS, []
     if not spoken or JUST_REACTING.fullmatch(spoken):
         return OKAY, []
+    if GOING_ON.fullmatch(spoken):
+        return MORE, []
     if ASKS_ASSISTANT.fullmatch(words):
         return ASSISTANT, []
 
     on_step("Searching your documents")
     global_store = load_global() if load_global else None
-    question = re.sub(r"\w+", lambda w: SHORT_WORDS.get(w.group().lower(), w.group()), question)
-    user_store, global_store = choose_stores(question, vector_store, global_store)
+    user_store, global_store = choose_stores(expand(question), vector_store, global_store)
 
     # The documentation is quoted word for word. Our small LLM often says "Yes" when the
     # answer is no, so it only writes the answers about uploaded PDFs.
-    app_question = question
+    app_question = question = expand(question)
     if user_store and global_store:
         question, app_question = split_topics(question)
     lines = find_lines(app_question, global_store) if global_store else []
@@ -196,29 +304,22 @@ def ask(question, vector_store, load_llm, on_step, on_text, load_global=None):
     if not user_store:
         return about_app, make_sources(lines)
 
-    results, llm_question = find_chunks(question, user_store)
-    if global_store:  # both were asked for: two separate parts, so the sources never mix
-        llm_question = f"What is {question}?"
-        on_text = lambda text: None  # shown when both parts are ready
-    elif not results:
-        return NOT_FOUND, []
-
     on_step("Getting the AI model ready")
     llm = load_llm()
-
-    pages = {(doc.metadata["doc_name"], doc.metadata["page"]) for doc, score in results}
-    on_step(f"Reading {len(pages)} matching page(s)")
-    messages = build_messages(llm_question, results)
-    excerpts = " ".join(doc.page_content for doc, _ in results)
-    answer = generate_answer(llm, messages,
-                             lambda text: on_text(fix_while_writing(text.split("\n\nI couldn")[0], question, excerpts)))
-    answer = fix_pronouns(answer, question, excerpts)
-    # Sometimes the LLM adds the "not found" sentence after a good answer: keep the answer
-    start = answer.split(NOT_FOUND.rstrip("."))[0].strip()
-    if start != answer and len(start.split()) >= 12:
-        answer = start
-    if NOT_FOUND.rstrip(".") in answer:
-        answer, results = NOT_FOUND, []  # nothing was found, so there is no source to show
-    if global_store:
+    on_step("Reading the best matches")
+    parts = tidy(question, user_store)
+    written, results = [], []
+    for part in parts:
+        before = "\n\n".join(written)
+        # With the documentation in the answer too, both parts are shown when they are ready
+        show = (lambda text: None) if global_store else (lambda text: on_text(f"{before}\n\n{text}".strip()))
+        answer, used = answer_from_uploads(part, user_store, llm, show)
+        if answer == NOT_FOUND and len(parts) > 1:
+            answer = f"I couldn't find \"{part}\" in the documents."
+        if answer not in written:
+            written.append(answer)
+        results += used
+    answer = "\n\n".join(written)
+    if global_store:  # both were asked for: two separate parts, so the sources never mix
         answer = f"**Your documents:** {answer}\n\n**{config.GLOBAL_DOC_LABEL}:**\n\n{about_app}"
     return answer, make_sources(results + lines)
