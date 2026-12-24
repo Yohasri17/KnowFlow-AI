@@ -30,6 +30,11 @@ SUGGESTED_QUESTIONS = [
 # Suggested questions about uploaded PDFs, for when the built-in document is switched off
 GENERAL_QUESTIONS = ["Summarize the key points", "What is this about?", "List the main topics"]
 
+# --- People ---
+# Answers use "she" for people with these names (small letters, first part is enough).
+# For everyone else, the app uses their name unless the PDF itself says "he" or "she".
+USES_SHE = ["yoha"]
+
 # --- Models ---
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 LLM_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"

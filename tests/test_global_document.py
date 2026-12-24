@@ -137,6 +137,41 @@ def test_unknown_people_are_not_invented(stores, ask):
     assert ask("who is virat kohli", stores[0], stores[1]) == (NOT_FOUND, set())
 
 
+def test_good_answer_is_kept(stores, monkeypatch):
+    good = "Employees get twenty days of leave and holiday leave always needs approval from the manager first."
+    for reply, expected in ((f"{good}\n\n{NOT_FOUND}", good), (NOT_FOUND, NOT_FOUND), (f"Yes. {NOT_FOUND}", NOT_FOUND)):
+        monkeypatch.setattr(rag_pipeline, "generate_answer", lambda *args: reply)
+        answer, _ = rag_pipeline.ask("leave rules?", stores[0], lambda: None, lambda m: None, lambda t: None)
+        assert answer == expected
+
+
+def test_pronouns(monkeypatch):
+    monkeypatch.setattr(config, "USES_SHE", ["asha"])
+    fix = rag_pipeline.fix_pronouns
+    asha, ravi = "Asha Rao. Tester. Skills: Python.", "Ravi Kumar. Tester. Skills: Python."
+    assert fix("He has skills. His skills help him.", "who is asha", asha) == "She has skills. Her skills help her."
+    assert fix("He tests. It is his.", "summarize", asha) == "She tests. It is hers."
+    # Someone else: no guessing, so the name is repeated
+    assert fix("He has skills. Her tools suit her.", "who is ravi", ravi) == "Ravi has skills. Ravi's tools suit Ravi."
+    assert fix("He tests.", "tell me about ravi", "RAVI KUMAR, tester") == "Ravi tests."
+    assert fix("He tests.", "tell me about the policy", "The policy. " + ravi) == "The person tests."
+    assert fix("She tests.", "summarize", ravi) == "The person tests."
+    assert fix("He tests.", "who is ravi", ravi + asha) == "Ravi tests."
+    # The PDF says it itself, or the words are copied from it
+    assert fix("He tests well.", "who is ravi", ravi + " He leads.") == "He tests well."
+    assert fix('Asha wrote "I think he did well".', "who is asha", asha + " I think he did well") \
+        == 'Asha wrote "I think he did well".'
+    assert fix("The theme is here.", "who is ravi", ravi) == "The theme is here."
+
+
+def test_pronouns_never_switch_while_writing():
+    text, pdf = "Yoha is a tester. He has skills. His tools suit him well.", "Yoha Example. Tester."
+    end = rag_pipeline.fix_pronouns(text, "who is yoha", pdf)
+    for length in range(len(text)):
+        shown = rag_pipeline.fix_while_writing(text[:length], "who is yoha", pdf)
+        assert end.startswith(shown) or shown.split()[-1].lower() in ("h", "hi", "s", "sh")
+
+
 def test_pdf_opens_only_with_the_right_key(tmp_path, monkeypatch):
     key = Fernet.generate_key()
     path = tmp_path / "doc.enc"

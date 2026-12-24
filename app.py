@@ -393,16 +393,12 @@ css += (f'.st-key-global_doc{{background:{card};border:1px solid {line};border-r
         '.global-row{display:flex;align-items:center;gap:1rem}'
         f'.global-title{{font-weight:600;color:{text}}}'
         f'.global-row .global-sub{{font-size:13px;color:{soft} !important}}')
-# Highlighted note below that card, and the short note under the chat box.
+# Highlighted note below that card.
 tint, accent = (("rgba(255,122,61,.12)", "#FF9A66") if st.session_state.theme == "dark"
                 else ("#FFF1E8", "#B8430A"))
 css += (f'.info-note{{display:flex;gap:.65rem;background:{tint};border:1px solid {accent};border-radius:12px;'
         f'padding:.85rem 1rem;margin-bottom:1.6rem;font-size:14px;line-height:1.5;color:{text} !important}}'
-        f'.info-note b{{color:{accent} !important}}.info-note .mi{{font-size:20px;color:{accent} !important}}'
-        f'.chat-note{{text-align:center;font-size:12px;line-height:1.45;color:{soft} !important}}')
-# Small note under answers from the built-in document.
-css += ('.demo-note{display:flex;align-items:center;gap:.35rem;margin-top:.6rem;font-size:12px;'
-        f'line-height:1.4;color:{soft} !important}}.demo-note .mi{{font-size:15px;color:{soft} !important}}')
+        f'.info-note b{{color:{accent} !important}}.info-note .mi{{font-size:20px;color:{accent} !important}}')
 # Pop-up boxes (Delete, Rename, View): same colours as the rest of the page.
 css += (f'[data-testid=stDialog] > div{{background:{card} !important;border:1px solid {line}}}'
         f'[data-testid=stDialog] h2,[data-testid=stDialog] p,[data-testid=stDialog] button svg,'
@@ -466,18 +462,6 @@ def source_chips(sources):
     return f'<div class="sources"><span class="sources-label">Sources:</span>{chips}</div>'
  
  
-def demo_note(sources):
-    """A small note under answers that use the built-in document."""
-    names = {s["doc_name"] for s in sources}
-    if config.GLOBAL_DOC_LABEL not in names:
-        return ""
-    if len(names) == 1:
-        text = "For demo purposes: this answer comes from a preloaded document."
-    else:
-        text = "For demo purposes: the sources include a preloaded document."
-    return f'<div class="demo-note"><span class="mi">info</span>{text}</div>'
-
-
 def show_message(message):
     if message["role"] == "user":
         show(
@@ -488,7 +472,7 @@ def show_message(message):
         show(
             f'<div class="row-bot"><div class="bot-avatar">{LOGO}</div><div>'
             f'<div class="bubble-bot"><div class="bot-text">{answer_html(message["content"])}</div>'
-            f'{source_chips(message["sources"])}{demo_note(message["sources"])}</div>'
+            f'{source_chips(message["sources"])}</div>'
             f'<div class="time-bot">{message["time"]}</div></div></div>'
         )
  
@@ -880,9 +864,6 @@ def chat_page():
     # The box is locked while an answer is coming. A new question is saved by add_question().
     with st.bottom:
         st.chat_input("Ask a question...", disabled=waiting, key="question_box", on_submit=add_question)
-        if global_on():
-            show('<div class="chat-note">Exploring KnowFlow AI? This demo uses preloaded application documentation. '
-                 'Upload your own PDFs to ask questions about your documents.</div>')
  
     # Answer the waiting question, then unlock the box
     if waiting:

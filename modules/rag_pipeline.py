@@ -8,6 +8,7 @@ from modules.pdf_loader import load_pdf
 from modules.chunking import chunk_pages
 from modules.global_document import first_lines, search_global, write_answer
 from modules.vector_store import build_vector_store, search
+from modules.pronouns import fix_pronouns, fix_while_writing
 from modules.prompts import NOT_FOUND, build_messages
 from modules.llm import generate_answer
 
@@ -23,7 +24,7 @@ SMALL_TALK = {
     "heyy": HELLO, "hey there": HELLO, "hello there": HELLO, "how are you": HELLO, "hi how are you": HELLO,
     "good morning": HELLO, "good afternoon": HELLO, "good evening": HELLO,
     "thanks": THANKS, "thank you": THANKS, "thank you so much": THANKS, "thank u": THANKS, "ty": THANKS,
-    "bye": BYE, "bye bye": BYE, "goodbye": BYE, "good night": BYE, "see you": BYE,
+    "bye": BYE, "byee": BYE, "byr": BYE, "bye bye": BYE, "goodbye": BYE, "good night": BYE, "see you": BYE,
 }
 
 # Short reactions like "okay", "hmm okay", "cool, got it": there is no question to search for
@@ -56,6 +57,7 @@ WHAT_ABOUT = re.compile(r"what(?: is|'s|s| are) (this|it|these|the)( (documents?
 ABOUT_PERSON = re.compile(rf"{START}{FILLER}{PERSON}|who (is|are)( the)?{PERSON}|(his|her|their)( professional)? (profile|background|bio)")
 ABOUT_DOCUMENT = re.compile(rf"{START}{FILLER}{WHOLE}|summary|summari[sz]e|overview")
 WHO_IS = re.compile(r"who(?: is|'s|s) ([\w.]+(?: [\w.]+)?)")
+ABOUT_NAME = re.compile(r"(?:tell|say|talk|explain)?(?: me| us)? ?about ([\w.]+(?: [\w.]+)?)")
 BROAD_QUESTIONS = [  # (pattern, clearer question for the LLM)
     (ABOUT_PERSON, "Write a short summary of the person in 3 to 4 sentences: current role, experience, "
                    "main skills and interests. Do not write he or she."),
@@ -130,6 +132,9 @@ def find_chunks(question, user_store):
 
     results = search(user_store, question)
     who = WHO_IS.fullmatch(words)
+    about = ABOUT_NAME.fullmatch(words)
+    if about and any(about.group(1) in doc.page_content[:60].lower() for doc, _ in first_chunks(user_store)):
+        who = about  # a PDF that opens with this name, like a resume
     if who:
         text = " ".join(doc.page_content.lower() for doc, _ in results)
         if not any(part in text for part in who.group(1).split() if len(part) > 2):
@@ -204,7 +209,14 @@ def ask(question, vector_store, load_llm, on_step, on_text, load_global=None):
     pages = {(doc.metadata["doc_name"], doc.metadata["page"]) for doc, score in results}
     on_step(f"Reading {len(pages)} matching page(s)")
     messages = build_messages(llm_question, results)
-    answer = generate_answer(llm, messages, on_text)
+    excerpts = " ".join(doc.page_content for doc, _ in results)
+    answer = generate_answer(llm, messages,
+                             lambda text: on_text(fix_while_writing(text.split("\n\nI couldn")[0], question, excerpts)))
+    answer = fix_pronouns(answer, question, excerpts)
+    # Sometimes the LLM adds the "not found" sentence after a good answer: keep the answer
+    start = answer.split(NOT_FOUND.rstrip("."))[0].strip()
+    if start != answer and len(start.split()) >= 12:
+        answer = start
     if NOT_FOUND.rstrip(".") in answer:
         answer, results = NOT_FOUND, []  # nothing was found, so there is no source to show
     if global_store:
