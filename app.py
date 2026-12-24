@@ -6,6 +6,7 @@ import hashlib
 import html
 import json
 import re
+import time
 import uuid
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -382,7 +383,13 @@ css += (".step{display:flex;align-items:center;gap:.6rem;font-size:14px;padding:
         ".step.done{opacity:.55}.step .mi{font-size:18px}"
         ".step-dot{width:10px;height:10px;margin:0 4px;border-radius:50%;background:#FF7A3D;"
         "animation:step-pulse 1s ease-in-out infinite alternate}"
-        "@keyframes step-pulse{from{opacity:.25}to{opacity:1}}")
+        "@keyframes step-pulse{from{opacity:.25}to{opacity:1}}"
+        ".dots{display:inline-flex;gap:4px;margin-left:-.2rem}"
+        ".dots i{width:5px;height:5px;border-radius:50%;background:#FF7A3D;"
+        "animation:step-pulse .5s ease-in-out infinite alternate}"
+        ".dots i:nth-child(2){animation-delay:.17s}.dots i:nth-child(3){animation-delay:.34s}"
+        ".cursor{display:inline-block;width:8px;height:1em;vertical-align:-2px;border-radius:2px;"
+        "background:#FF7A3D;animation:step-pulse .5s ease-in-out infinite alternate}")
 # Sign out button sits at the right end of the name bar.
 css += ('.st-key-logout{position:fixed;bottom:.75rem;left:220px;width:40px !important;z-index:5}'
         '[data-testid="stSidebar"][data-collapsed="true"] .st-key-logout{display:none}'
@@ -515,19 +522,34 @@ def collect_answers():
         del st.session_state.jobs[chat_id]
  
  
-@st.fragment(run_every=0.4)
-def watch_answer(chat_id):
-    """Show the steps and then the text while it is written. Only this part is redrawn."""
-    job = st.session_state.jobs.get(chat_id)
-    if job is None or job.result:
-        st.rerun()  # ready: redraw the page with the finished answer and unlock the box
-    if job.text.strip():
-        show(bot_box(f'<div class="bot-text">{answer_html(job.text.strip())} ▌</div>'))
-        return
+def answer_box(job):
+    """What the visitor sees now: the steps, or the text as far as it is shown."""
+    if job.shown:
+        text = answer_html(job.text[:job.shown].strip())
+        return bot_box(f'<div class="bot-text">{text} <span class="cursor"></span></div>')
     steps = list(job.steps) or ["Starting"]
     rows = "".join(f'<div class="step done"><span class="mi">check_circle</span>{safe(s)}</div>'
                    for s in steps[:-1])
-    show(bot_box(rows + f'<div class="step now"><span class="step-dot"></span>{safe(steps[-1])}...</div>'))
+    dots = '<span class="dots"><i></i><i></i><i></i></span>'  # these keep moving, also when the server is busy
+    return bot_box(rows + f'<div class="step now"><span class="step-dot"></span>{safe(steps[-1])}{dots}</div>')
+ 
+ 
+@st.fragment(run_every=0.3)
+def watch_answer(chat_id):
+    """Show the steps and then the text while it is written. Only this part is redrawn."""
+    job = st.session_state.jobs.get(chat_id)
+    box = st.empty()
+    if job and st.session_state.pop("page_drawn", False):
+        job.shown = len(job.text)  # back from another page: show everything written so far
+        box.markdown(answer_box(job), unsafe_allow_html=True)
+        return  # let the page finish first; the next run, 0.3 s later, starts the loop below
+    while job and st.session_state.jobs.get(chat_id) is job:
+        job.reveal()
+        box.markdown(answer_box(job), unsafe_allow_html=True)  # also when nothing is new, so that clicks are noticed quickly
+        if job.result and job.shown >= len(job.text):
+            break
+        time.sleep(0.1)
+    st.rerun()  # ready: redraw the page with the finished answer and unlock the box
  
  
 def set_theme(theme):
@@ -896,6 +918,7 @@ def chat_page():
             start_answer(chat_id, chat["messages"][-1]["content"])
         if st.session_state.jobs[chat_id].result:
             st.rerun()
+        st.session_state.page_drawn = True
         watch_answer(chat_id)
  
  

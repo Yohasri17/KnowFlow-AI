@@ -15,6 +15,7 @@ class AnswerJob(threading.Thread):
         self.work = work
         self.steps = []      # what has been done so far, e.g. "Searching your documents"
         self.text = ""       # the answer as far as it is written
+        self.shown = 0       # how many letters of the text the visitor sees already
         self.result = None   # (answer, sources) when it is ready
         self.stopped = False
 
@@ -29,11 +30,18 @@ class AnswerJob(threading.Thread):
 
     def on_step(self, message):
         self.check()
-        self.steps.append(message)
+        if message not in self.steps[-1:]:
+            self.steps.append(message)
 
     def on_text(self, text):
         self.check()
         self.text = text
+
+    def reveal(self):
+        """Show a little more: one word at a time, or faster when much text is waiting."""
+        waiting = max(0, len(self.text) - self.shown)
+        end = self.text.find(" ", self.shown + max(1, waiting // 6))
+        self.shown = len(self.text) if end < 0 else end
 
     def check(self):
         if self.stopped:

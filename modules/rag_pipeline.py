@@ -169,12 +169,12 @@ def broad_task(question, store):
     return None
 
 
-def answer_from_uploads(question, store, llm, on_text):
+def answer_from_uploads(question, store, llm, on_step, on_text):
     """Answer one question from the uploaded PDFs. Returns (answer, chunks used)."""
     task = broad_task(question, store)
     if task:
         results = first_chunks(store)
-        answer = write(llm, task, question, results, on_text)
+        answer = write(llm, task, question, results, on_step, on_text)
         return (answer, results) if answer != NOT_FOUND else (NOT_FOUND, [])
 
     section = named_section(store, question)
@@ -194,7 +194,7 @@ def answer_from_uploads(question, store, llm, on_text):
             return as_text(both), [(sentences[0][3], 0.0)]
         clear.sort(key=lambda row: [doc.page_content for doc, _ in results].index(row[3].page_content))
         return as_text([row[2] for row in clear]), [(row[3], 0.0) for row in clear]
-    answer = write(llm, question, question, results, on_text)
+    answer = write(llm, question, question, results, on_step, on_text)
     answer, used = check(answer, question, sentences, vocabulary(store))
     if answer == NOT_FOUND:
         return NOT_FOUND, []
@@ -208,14 +208,18 @@ def as_text(sentences):
     return " ".join(text if text[-1] in ".!?" else f"{text}." for text in sentences)
 
 
-def write(llm, llm_question, question, results, on_text):
+def write(llm, llm_question, question, results, on_step, on_text):
     """Let the LLM write an answer from these chunks."""
     excerpts = " ".join(doc.page_content for doc, _ in results)
+    writing = []
 
     def show(text):
         text = text.split("\n\nI couldn")[0]
         if len(text.split()) > 12:  # short answers are checked first, see check()
             on_text(fix_while_writing(text, question, excerpts))
+        elif not writing:
+            writing.append(True)
+            on_step("Writing the answer")
 
     answer = generate_answer(llm, build_messages(llm_question, results), show)
     answer = fix_pronouns(answer, question, excerpts)
@@ -313,7 +317,7 @@ def ask(question, vector_store, load_llm, on_step, on_text, load_global=None):
         before = "\n\n".join(written)
         # With the documentation in the answer too, both parts are shown when they are ready
         show = (lambda text: None) if global_store else (lambda text: on_text(f"{before}\n\n{text}".strip()))
-        answer, used = answer_from_uploads(part, user_store, llm, show)
+        answer, used = answer_from_uploads(part, user_store, llm, on_step, show)
         if answer == NOT_FOUND and len(parts) > 1:
             answer = f"I couldn't find \"{part}\" in the documents."
         if answer not in written:
