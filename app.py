@@ -166,6 +166,68 @@ def scroll_page(chat):
     </script>""", unsafe_allow_javascript=True)
  
  
+def show_question_at_once():
+    """Draw the sent question right away, in the browser.
+
+    The server needs a moment to answer, above all online. Until its own message arrives,
+    this copy stands in the same place.
+    """
+    st.html("""<script>
+    (function start() {
+      const main = document.querySelector('[data-testid="stMain"]');
+      if (!main) return setTimeout(start, 100);
+      if (main.kfInstant) return;
+      main.kfInstant = true;
+      const real = () => main.querySelectorAll('.row-user:not(.kf-sent)').length;
+      let copy = null, before = 0, timer = 0;
+
+      function clear() {
+        if (copy) copy.remove();
+        copy = null;
+        clearTimeout(timer);
+        delete main.dataset.sending;
+      }
+      function send(text) {
+        const box = main.querySelector('[data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"]');
+        if (!text.trim() || copy || !box) return;
+        before = real();
+        copy = document.createElement('div');
+        copy.className = 'row-user kf-sent';
+        const bubble = document.createElement('div'), time = document.createElement('div');
+        bubble.className = 'bubble-user';
+        bubble.textContent = text.trim();
+        time.className = 'time';
+        time.textContent = new Date().toLocaleTimeString('en-US',
+          {hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata'});
+        bubble.append(time);
+        copy.append(bubble);
+        main.dataset.sending = 'yes';  // hides the welcome text and the suggestions
+        box.append(copy);
+        main.kfFollow = main.kfChat = true;
+        main.scrollTop = main.scrollHeight;
+        timer = setTimeout(clear, 60000);  // the server never answered, e.g. no internet
+      }
+
+      // The server's own message is here: swap them before the browser paints
+      new MutationObserver(() => { if (copy && real() > before) clear(); })
+        .observe(main, {childList: true, subtree: true});
+
+      const input = () => main.querySelector('[data-testid="stChatInput"] textarea');
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing
+            && event.target === input() && !input().disabled) send(input().value);
+      }, true);
+      document.addEventListener('click', event => {
+        const suggestion = event.target.closest('.st-key-suggestions button');
+        const button = event.target.closest('[data-testid="stChatInputSubmitButton"]');
+        if (suggestion) send(suggestion.innerText);
+        else if (button && !button.disabled && input() && !input().disabled) send(input().value);
+        else if (event.target.closest('[data-testid="stSidebar"] button')) clear();  // another page or chat
+      }, true);
+    })();
+    </script>""", unsafe_allow_javascript=True)
+ 
+ 
 def rebuild_index():
     """Re-index all documents in the library (after adding or removing files)."""
     docs = st.session_state.docs
@@ -361,6 +423,12 @@ if st.session_state.theme == "dark":  # the ... button must not turn white under
     css += '.files-ready b{color:#7FD4FF !important}'
 # The button over each History row stays invisible, also while the page is updating.
 css += '.stMain [class*="st-key-histrow_"] [class*="st-key-open_"] button{opacity:0 !important}'
+# The invisible upload button must stay invisible, also while the page is updating.
+css += '.stMain .st-key-dropzone [data-testid=stFileUploaderDropzone]{opacity:0 !important}'
+# A question that is being sent (see show_question_at_once).
+css += ('.stMain[data-sending] [data-testid=stLayoutWrapper]:has(> .st-key-intro),'
+        '.stMain[data-sending] [data-testid=stLayoutWrapper]:has(> .st-key-intro) ~ [data-testid=stElementContainer]'
+        '{display:none !important}')
 css += '.st-key-scroller,[data-testid=stLayoutWrapper]:has(> .st-key-scroller){position:absolute !important;height:0 !important}'
 css += Path("assets/mobile.css").read_text()  # layout for phones
 # Hide leftovers from other pages while the app is busy (e.g. thinking).
@@ -760,6 +828,17 @@ def history_page():
  
  
 # ---------- Page: Chat ----------
+def add_question(question=None):
+    """Save a new question. It runs before the page is drawn, so the question shows at once."""
+    question = question or st.session_state.question_box
+    chat = st.session_state.chats[st.session_state.current_chat]
+    if not question or (chat["messages"] and chat["messages"][-1]["role"] == "user"):
+        return  # nothing typed, or still busy with the last question
+    if not chat["messages"]:
+        chat["title"] = question[:40]  # first question becomes the chat title
+    chat["messages"].append({"role": "user", "content": question, "time": now()})
+ 
+ 
 def chat_page():
     chat = st.session_state.chats[st.session_state.current_chat]
  
@@ -773,7 +852,6 @@ def chat_page():
                       on_click=go_to, args=("Documents",))
         return
  
-    suggested = None
     intro = st.empty()  # welcome + suggestions; cleared once a question is sent
     if not chat["messages"]:
         with intro.container(key="intro"):
@@ -791,8 +869,7 @@ def chat_page():
             suggestions = config.SUGGESTED_QUESTIONS if global_on() else config.GENERAL_QUESTIONS
             with st.container(horizontal=True, horizontal_alignment="center", key="suggestions"):
                 for text in suggestions:
-                    if st.button(text):
-                        suggested = text
+                    st.button(text, on_click=add_question, args=(text,))
  
     for message in chat["messages"]:
         show_message(message)
@@ -800,19 +877,14 @@ def chat_page():
     # Waiting for an answer? Then the last message is the user's question.
     waiting = bool(chat["messages"]) and chat["messages"][-1]["role"] == "user"
  
-    # Step 1: take a new question (the box is locked while an answer is coming)
+    # The box is locked while an answer is coming. A new question is saved by add_question().
     with st.bottom:
-        question = st.chat_input("Ask a question...", disabled=waiting) or suggested
+        st.chat_input("Ask a question...", disabled=waiting, key="question_box", on_submit=add_question)
         if global_on():
             show('<div class="chat-note">Exploring KnowFlow AI? This demo uses preloaded application documentation. '
                  'Upload your own PDFs to ask questions about your documents.</div>')
-    if question and not waiting:
-        if not chat["messages"]:
-            chat["title"] = question[:40]  # first question becomes the chat title
-        chat["messages"].append({"role": "user", "content": question, "time": now()})
-        st.rerun()  # redraw at once: question shown, input box locked
  
-    # Step 2: answer the waiting question, then unlock the box
+    # Answer the waiting question, then unlock the box
     if waiting:
         answer, sources = answer_live(chat["messages"][-1]["content"])
         chat["messages"].append({"role": "assistant", "content": answer,
@@ -833,6 +905,7 @@ subtitle, icon = PAGE_INFO.get(st.session_state.page, PAGE_INFO["Chat"])
 top_bar(st.session_state.page if st.session_state.page in PAGE_INFO else "Chat", subtitle, icon)
 with st.container(key="scroller"):  # takes no space on the page
     scroll_page(st.session_state.chats[st.session_state.current_chat])
+    show_question_at_once()
  
 # Documents and History live in their own box, so their leftovers can be hidden.
 # Chat stays outside a box so its message field stays pinned at the bottom.
