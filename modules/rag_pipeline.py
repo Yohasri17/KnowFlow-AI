@@ -7,7 +7,7 @@ import config
 from modules.pdf_loader import load_pdf
 from modules.chunking import chunk_pages
 from modules.global_document import first_lines, search_global, write_answer
-from modules.evidence import (best_sentences, can_answer, named_section, search_uploads, split_sentences,
+from modules.evidence import (best_sentences, can_answer, find_place, is_private, named_section, search_uploads, split_sentences,
                               vocabulary, with_next)
 from modules.questions import QUESTION_WORDS, expand, fix_spelling, root, split_questions, topic_words, VAGUE
 from modules.vector_store import build_vector_store
@@ -171,6 +171,16 @@ def broad_task(question, store):
 
 def answer_from_uploads(question, store, llm, on_step, on_text):
     """Answer one question from the uploaded PDFs. Returns (answer, chunks used)."""
+    places = find_place(question, store)
+    if places:  # "she from" or "chennai?": only the place, not the whole contact line
+        return " ".join(text for text, _ in places), [(doc, 0.0) for _, doc in places]
+
+    if re.fullmatch(r"(what are |give me |show )?(his |her |their |the )?contact( details?| info(rmation)?)?", clean(question)):
+        for doc, _ in first_chunks(store):
+            lines = [line for line in split_sentences(doc) if "@" in line]
+            if lines:
+                return as_text(lines[:1]), [(doc, 0.0)]
+
     task = broad_task(question, store)
     if task:
         results = first_chunks(store)
@@ -182,7 +192,7 @@ def answer_from_uploads(question, store, llm, on_step, on_text):
         return as_text([text for doc in section for text in split_sentences(doc)]), [(doc, 0.0) for doc in section]
 
     results = search_uploads(store, question, config.TOP_K)
-    sentences = best_sentences(store, question, results)
+    sentences = [row for row in best_sentences(store, question, results) if not is_private(question, row[2])]
     if not sentences or (sentences[0][1] == 0 and sentences[0][0] > 1.45):
         return NOT_FOUND, []  # nothing in the PDFs is about this, so the LLM cannot make something up
     score, share, best, _ = sentences[0]
@@ -208,6 +218,14 @@ def as_text(sentences):
     return " ".join(text if text[-1] in ".!?" else f"{text}." for text in sentences)
 
 
+def fix_names(answer, excerpts):
+    """Our small LLM drops the number of names like "3Pillar". Put it back when the PDF always has it."""
+    for number, name in set(re.findall(r"\b(\d+)([A-Z][a-z]\w+)", excerpts)):
+        if not re.search(rf"\b{name}\b", excerpts):
+            answer = re.sub(rf"\b{name}\b", number + name, answer)
+    return answer
+
+
 def write(llm, llm_question, question, results, on_step, on_text):
     """Let the LLM write an answer from these chunks."""
     excerpts = " ".join(doc.page_content for doc, _ in results)
@@ -216,13 +234,13 @@ def write(llm, llm_question, question, results, on_step, on_text):
     def show(text):
         text = text.split("\n\nI couldn")[0]
         if len(text.split()) > 12:  # short answers are checked first, see check()
-            on_text(fix_while_writing(text, question, excerpts))
+            on_text(fix_names(fix_while_writing(text, question, excerpts), excerpts))
         elif not writing:
             writing.append(True)
             on_step("Writing the answer")
 
     answer = generate_answer(llm, build_messages(llm_question, results), show)
-    answer = fix_pronouns(answer, question, excerpts)
+    answer = fix_names(fix_pronouns(answer, question, excerpts), excerpts)
     # Sometimes the LLM adds the "not found" sentence after a good answer: keep the answer
     start = answer.split(NOT_FOUND.rstrip("."))[0].strip()
     if start != answer:

@@ -43,12 +43,62 @@ def expected(question):
     return None
 
 
+ASKS_CONTACT = {root(word) for word in ("email", "contact", "phone", "mobile", "number", "call", "reach", "linkedin", "github", "link")}
+
+
+def is_private(question, sentence):
+    """A line with an email address is only shown to someone who asks for contact details."""
+    return "@" in sentence and not topic_words(question) & ASKS_CONTACT
+
+
+# "she from", "from which state", "where does yoha live", "is he from chennai", "location"
+WHO = r"(?P<who>he|she|they|the person|[a-z]+(?: [a-z]+)?)"
+WHERE = r"(?P<area>state|city|country|place|town)"
+ASKS_PLACE = [re.compile(pattern) for pattern in (
+    rf"{WHO}(?: is)? from(?: where| (?:which|what) {WHERE})?",
+    rf"(?:from )?where(?: is| does| do)? {WHO}(?: is)?(?: from| based| located| live| lives| stay| living| staying| come from)?(?: in| at)?",
+    rf"(?:from |in )?(?:which|what) {WHERE}(?:(?: is| does)? {WHO}(?: is)?(?: from| in| live in| lives in| based in| belong to)?)?",
+    rf"(?:is|are) {WHO} (?:from|in|based in|living in) (?P<guess>[a-z ]+)",
+    r"(?:what is )?(?:(?:his|her|their) )?(?:current )?(?:location|hometown|home town|native place|native)",
+)]
+
+
+def find_place(question, store):
+    """Where the person of an uploaded resume is from: [(sentence, chunk), ...], or [] for other questions."""
+    question = re.sub(r"\s+", " ", question.lower()).strip(" .,!?")
+    asked = next((match for match in (pattern.fullmatch(question) for pattern in ASKS_PLACE) if match), None)
+    parts = asked.groupdict() if asked else {}
+    who = parts.get("who")
+    found = []
+    for doc in store.docstore._dict.values():
+        text = doc.page_content[:600]
+        contact = next((line for line in text.split("\n") if "@" in line or re.search(r"\+\d[\d -]{8,}", line)), "")
+        lines = text[:text.find(contact) + len(contact)].split("\n") if contact else []
+        pieces = [piece.strip() for line in lines for piece in re.split(r"[|•·]", line)]
+        place = next((p for p in pieces if re.fullmatch(r"[A-Z][A-Za-z.]+(?: [A-Z][a-z]+)*(?:, [A-Z][A-Za-z.]+(?: [A-Z][a-z]+)*)+", p)), None)
+        name = lines[0].strip().title() if lines else ""
+        if doc.metadata["page"] != 1 or not place or not 1 <= len(name.split()) <= 4:
+            continue  # only the top of a resume has a name, a place and contact details together
+        if asked:
+            if who and who not in ("he", "she", "they", "the person") and who.split()[0] not in name.lower():
+                continue
+            guess = (parts.get("guess") or "").strip()
+            sure = "Yes. " if guess and guess in place.lower() else ""
+            more = " The document does not name the state." if parts.get("area") == "state" and place.count(",") < 2 else ""
+        elif question in [part.lower() for part in [place, *place.split(", ")]]:  # only "chennai?"
+            sure, more = "Yes. ", ""
+        else:
+            continue
+        found.append((f"{sure}{name}'s location in the document is {place}.{more}", doc))
+    return found
+
+
 def can_answer(question, sentence):
     """False when the sentence is the wrong kind: no name for "who", or only a contact line."""
     wanted = expected(question)
     if wanted and not re.search(wanted, sentence):
         return False
-    return "@" not in sentence or bool(topic_words(question) & {root(w) for w in ("email", "mail", "contact", "phone", "number")})
+    return not is_private(question, sentence)
 
 
 def vocabulary(store):
