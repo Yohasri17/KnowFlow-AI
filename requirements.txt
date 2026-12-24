@@ -11,3 +11,4 @@ transformers
 pytest
 streamlit_js_eval
 streamlit[auth]
+cryptography

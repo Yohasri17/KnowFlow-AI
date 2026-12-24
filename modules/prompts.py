@@ -5,13 +5,16 @@ import re
 
 # Greetings are answered in rag_pipeline.py, so the LLM only gets real questions.
 # Our model is small: it follows a few short rules better than a long list.
+NOT_FOUND = "I couldn't find this in the documents."
 SYSTEM_PROMPT = (
     "You answer questions using the document excerpts you are given.\n"
     "Rules:\n"
     "1. Use only facts from the excerpts. Keep the answer short and clear.\n"
     "2. When you write about a person, use the person's name.\n"
     "3. If the excerpts do not contain the answer, reply: "
-    "\"I couldn't find this in the uploaded documents.\""
+    f"\"{NOT_FOUND}\"\n"
+    "4. If asked whether a person knows or has something, first look for that exact word "
+    "in the excerpts. If the word is missing, use the reply from rule 3."
 )
 
 

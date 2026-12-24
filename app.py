@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import html
 import json
+import re
 import uuid
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from streamlit_js_eval import streamlit_js_eval
  
 import config
 from modules.embeddings import get_embedding_model
+from modules.global_document import build_global_store, load_pdf_bytes
 from modules.llm import get_llm
 from modules.login_page import show_login_page
 from modules.chip import LOGO, show_chip
@@ -50,6 +52,12 @@ def load_embedding_model():
 @st.cache_resource(show_spinner=False)
 def load_llm():
     return get_llm()
+
+
+@st.cache_resource(show_spinner=False, max_entries=1)
+def load_global_store(pdf_bytes):
+    """Index of the built-in document: made once, shared by all visitors, read-only."""
+    return build_global_store(pdf_bytes, load_embedding_model())
  
  
 # ---------- Small helpers ----------
@@ -68,15 +76,28 @@ def safe(text):
     return html.escape(str(text)).replace("\n", "<br>")
  
  
+def answer_html(text):
+    """An answer inside HTML: **bold** words and "- " lists, everything else as plain text."""
+    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe(text))
+    return re.sub(r"(^|<br>)- ", r"\1• ", text)
+ 
+ 
 def show(html_text):
     st.markdown(html_text, unsafe_allow_html=True)
  
  
 def go_to(page):
     st.session_state.page = page
+    st.session_state.close_sidebar = True
  
  
+def close_menu(key):
+    """Close a row's ... menu, so it doesn't stay open behind a pop-up box."""
+    st.session_state[key] = False
+
+
 def new_chat():
+    st.session_state.close_sidebar = True
     # Reuse an empty chat instead of making lots of blank ones
     for chat_id, chat in st.session_state.chats.items():
         if not chat["messages"]:
@@ -108,6 +129,39 @@ def live_search(input_key, row_prefix):
         }});
       }}
       hook();
+    }})();
+    </script>""", unsafe_allow_javascript=True)
+ 
+ 
+def scroll_page(chat):
+    """Keep the newest message in view, like other chat apps (runs in the browser).
+
+    It starts again when a chat is opened or a question is sent. Scrolling up stops it,
+    so you can read in peace, and scrolling back to the end switches it on again.
+    """
+    chatting = st.session_state.page == "Chat" and bool(chat["messages"])
+    questions = sum(message["role"] == "user" for message in chat["messages"]) if chatting else 0
+    st.html(f"""<script>
+    /* {st.session_state.page} {st.session_state.current_chat} {questions} : a new text runs it again */
+    (function start() {{
+      const main = document.querySelector('[data-testid="stMain"]');
+      if (!main) return setTimeout(start, 100);
+      const toEnd = () => {{ if (main.kfFollow) main.scrollTop = main.scrollHeight; }};
+      if (!main.kfReady) {{
+        main.kfReady = true;
+        let last = 0;
+        main.addEventListener('scroll', () => {{
+          const gap = main.scrollHeight - main.clientHeight - main.scrollTop;
+          if (main.scrollTop - last > 0 && 40 > gap) main.kfFollow = main.kfChat;
+          else if (last - main.scrollTop > 2 && gap > 40) main.kfFollow = false;
+          last = main.scrollTop;
+        }});
+        // Every new word or message changes the page: go to the end again
+        new MutationObserver(toEnd).observe(main, {{childList: true, subtree: true, characterData: true}});
+        new ResizeObserver(toEnd).observe(main.querySelector('[data-testid="stMainBlockContainer"]') || main);
+      }}
+      main.kfChat = main.kfFollow = {"true" if chatting else "false"};
+      if (main.kfChat) toEnd(); else main.scrollTop = 0;
     }})();
     </script>""", unsafe_allow_javascript=True)
  
@@ -214,6 +268,21 @@ if "chats" not in st.session_state:
         new_chat()
     st.session_state.needs_index = bool(st.session_state.docs)
  
+# The built-in document: on for every visitor, until they switch it off for their own visit.
+if "use_global" not in st.session_state:
+    st.session_state.use_global = True
+GLOBAL_PDF = load_pdf_bytes()  # stays on the server; None if the owner has not added one
+
+
+def global_on():
+    return GLOBAL_PDF is not None and st.session_state.use_global
+
+
+def has_documents():
+    """Is there anything to ask about?"""
+    return st.session_state.vector_store is not None or global_on()
+
+
 # Online: read this account's saved chats from the browser (localStorage).
 BROWSER_KEY = f"knowflow_chats_{USER_ID}"
 if not SAVE_TO_DISK and "browser_loaded" not in st.session_state:
@@ -253,6 +322,47 @@ css += ('.st-key-logout{position:fixed;bottom:.75rem;left:220px;width:40px !impo
         '.st-key-logout button{background:transparent !important;border:none !important}'
         '[class*="_browser_chats"]{position:absolute !important;height:0 !important;overflow:hidden}'
         '.user-name{margin-right:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}')
+# Built-in document card on the Documents page.
+card, line, text, soft = (("#0E1B40", "#2B4180", "#F2F6FF", "#A9B9DC") if st.session_state.theme == "dark"
+                          else ("#F8FAFF", "#DCE5F6", "#0A1738", "#46577F"))
+css += (f'.st-key-global_doc{{background:{card};border:1px solid {line};border-radius:12px;'
+        'padding:1.1rem 1.2rem}'
+        '.st-key-global_doc [data-testid=stMarkdownContainer]{margin-bottom:0}'
+        '.global-row{display:flex;align-items:center;gap:1rem}'
+        f'.global-title{{font-weight:600;color:{text}}}'
+        f'.global-row .global-sub{{font-size:13px;color:{soft} !important}}')
+# Highlighted note below that card, and the short note under the chat box.
+tint, accent = (("rgba(255,122,61,.12)", "#FF9A66") if st.session_state.theme == "dark"
+                else ("#FFF1E8", "#B8430A"))
+css += (f'.info-note{{display:flex;gap:.65rem;background:{tint};border:1px solid {accent};border-radius:12px;'
+        f'padding:.85rem 1rem;margin-bottom:1.6rem;font-size:14px;line-height:1.5;color:{text} !important}}'
+        f'.info-note b{{color:{accent} !important}}.info-note .mi{{font-size:20px;color:{accent} !important}}'
+        f'.chat-note{{text-align:center;font-size:12px;line-height:1.45;color:{soft} !important}}')
+# Small note under answers from the built-in document.
+css += ('.demo-note{display:flex;align-items:center;gap:.35rem;margin-top:.6rem;font-size:12px;'
+        f'line-height:1.4;color:{soft} !important}}.demo-note .mi{{font-size:15px;color:{soft} !important}}')
+# Pop-up boxes (Delete, Rename, View): same colours as the rest of the page.
+css += (f'[data-testid=stDialog] > div{{background:{card} !important;border:1px solid {line}}}'
+        f'[data-testid=stDialog] h2,[data-testid=stDialog] p,[data-testid=stDialog] button svg,'
+        f'[data-testid=stDialog] [data-testid=stText] *{{color:{text}}}'
+        '[data-testid=stDialog] .stButton > button[kind=primary]{background:#FF7A3D !important}'
+        '[data-testid=stDialog] .stButton > button[kind=primary] *{color:#1D0A02 !important}')
+# Streamlit's own "Connection error" box, and the switch when it is off.
+track = "#4A68B5" if st.session_state.theme == "dark" else "#8FA3CC"
+css += (f'[data-testid=stDialog] > div{{color:{text} !important}}'
+        f'[data-testid=stDialog] section div:not([class*="stMarkdown"] *){{color:inherit}}'
+        f'[data-testid=stDialog] pre{{background:{line} !important}}'
+        f'[data-testid=stDialog] pre code{{color:{text} !important;background:transparent !important}}'
+        f'[data-testid=stDialog] [data-testid=stElementToolbarButton] button{{background:{card} !important;'
+        f'color:{text} !important}}'
+        f'.st-key-global_doc label:has(input:not(:checked)) > div:first-of-type{{background:{track} !important}}')
+if st.session_state.theme == "dark":  # the ... button must not turn white under the mouse
+    css += '.stMain [class*="row_"] [data-testid=stPopover] button:hover{background:#16275A !important}'
+    css += '.files-ready b{color:#7FD4FF !important}'
+# The button over each History row stays invisible, also while the page is updating.
+css += '.stMain [class*="st-key-histrow_"] [class*="st-key-open_"] button{opacity:0 !important}'
+css += '.st-key-scroller,[data-testid=stLayoutWrapper]:has(> .st-key-scroller){position:absolute !important;height:0 !important}'
+css += Path("assets/mobile.css").read_text()  # layout for phones
 # Hide leftovers from other pages while the app is busy (e.g. thinking).
 if st.session_state.page != "Documents":
     css += '.st-key-dropzone,[class*="st-key-docrow_"]{display:none !important}'
@@ -288,6 +398,18 @@ def source_chips(sources):
     return f'<div class="sources"><span class="sources-label">Sources:</span>{chips}</div>'
  
  
+def demo_note(sources):
+    """A small note under answers that use the built-in document."""
+    names = {s["doc_name"] for s in sources}
+    if config.GLOBAL_DOC_LABEL not in names:
+        return ""
+    if len(names) == 1:
+        text = "For demo purposes: this answer comes from a preloaded document."
+    else:
+        text = "For demo purposes: the sources include a preloaded document."
+    return f'<div class="demo-note"><span class="mi">info</span>{text}</div>'
+
+
 def show_message(message):
     if message["role"] == "user":
         show(
@@ -297,8 +419,8 @@ def show_message(message):
     else:
         show(
             f'<div class="row-bot"><div class="bot-avatar">{LOGO}</div><div>'
-            f'<div class="bubble-bot"><div class="bot-text">{safe(message["content"])}</div>'
-            f'{source_chips(message["sources"])}</div>'
+            f'<div class="bubble-bot"><div class="bot-text">{answer_html(message["content"])}</div>'
+            f'{source_chips(message["sources"])}{demo_note(message["sources"])}</div>'
             f'<div class="time-bot">{message["time"]}</div></div></div>'
         )
  
@@ -323,10 +445,12 @@ def answer_live(question):
  
     def on_text(text):
         if text.strip():
-            box.markdown(bot_box(f'<div class="bot-text">{safe(text.strip())} ▌</div>'),
+            box.markdown(bot_box(f'<div class="bot-text">{answer_html(text.strip())} ▌</div>'),
                          unsafe_allow_html=True)
  
-    return ask(question, st.session_state.vector_store, load_llm, on_step, on_text)
+    # Switched off = the built-in document is never searched
+    load_global = (lambda: load_global_store(GLOBAL_PDF)) if global_on() else None
+    return ask(question, st.session_state.vector_store, load_llm, on_step, on_text, load_global)
  
  
 def set_theme(theme):
@@ -334,7 +458,7 @@ def set_theme(theme):
  
  
 def top_bar(title, subtitle=None, icon=None):
-    if st.session_state.vector_store is not None:
+    if has_documents():
         status = '<span class="status ready"><span class="dot">●</span>Ready</span>'
     else:
         status = '<span class="status waiting"><span class="dot">●</span>No documents</span>'
@@ -382,7 +506,7 @@ with st.sidebar:
         if st.button(chat["title"], key=f"chat_{chat_id}", width="stretch",
                      type="primary" if active else "secondary"):
             st.session_state.current_chat = chat_id
-            st.session_state.page = "Chat"
+            go_to("Chat")
             st.rerun()
  
     initials = "".join(part[0] for part in USER_NAME.split()[:2]).upper()
@@ -392,6 +516,24 @@ with st.sidebar:
  
  
 # ---------- Page: Documents ----------
+def save_global_choice():
+    st.session_state.use_global = st.session_state.global_switch
+
+
+def global_document_card():
+    """On/off switch for the built-in document. No view, download or remove here."""
+    with st.container(horizontal=True, vertical_alignment="center", key="global_doc"):
+        show('<div class="global-row"><div class="stat-icon"><span class="mi">menu_book</span></div>'
+             f'<div><div class="global-title">{config.GLOBAL_DOC_LABEL}</div>'
+             '<div class="global-sub">Built in, so you can ask questions without uploading</div></div></div>')
+        st.space("stretch")
+        st.toggle("Use in answers", value=st.session_state.use_global, key="global_switch",
+                  on_change=save_global_choice)
+    show('<div class="info-note"><span class="mi">info</span><div><b>Note:</b> This is the KnowFlow AI '
+         'application documentation, preloaded for demonstration purposes. You can upload your own PDF '
+         'documents and ask questions about their contents using the chatbot.</div></div>')
+
+
 def documents_page():
  
     for kind, text in st.session_state.notes:
@@ -424,6 +566,11 @@ def documents_page():
                 valid, errors = validate_files(existing + new_files)
                 added = valid[len(existing):] if valid else []
  
+                # The built-in PDF is already indexed, so a second copy is not added
+                copies = [name for name, data in added if data == GLOBAL_PDF]
+                added = [(name, data) for name, data in added if data != GLOBAL_PDF]
+                errors += [f"{name}: this PDF is already built in, skipped." for name in copies]
+ 
                 st.session_state.notes = [("warn", e) for e in errors]
                 if added:
                     for name, data in added:
@@ -450,6 +597,9 @@ def documents_page():
         f'<div><div class="num">{num}</div><div class="label">{label}</div></div></div>'
         for icon, num, label in stats) + '</div>')
  
+    if GLOBAL_PDF is not None:
+        global_document_card()
+
     with st.container(horizontal=True, vertical_alignment="center", key="docs_head"):
         show('<div class="section-title">Your Documents</div>')
         st.space("stretch")
@@ -472,12 +622,15 @@ def documents_page():
                 f'<span class="ok"><span class="mi">check</span> Indexed</span></div>',
                 unsafe_allow_html=True,
             )
-            with menu_col.popover("", icon=":material/more_horiz:"):
-                if st.button("View", icon=":material/visibility:", key=f"view_{index}", width="stretch"):
+            menu = f"docmenu_{index}"
+            with menu_col.popover("", icon=":material/more_horiz:", key=menu, on_change="rerun"):
+                if st.button("View", icon=":material/visibility:", key=f"view_{index}", width="stretch",
+                             on_click=close_menu, args=(menu,)):
                     view_dialog(doc)
                 st.download_button("Download", doc["data"], file_name=doc["name"], mime="application/pdf",
                                    icon=":material/download:", key=f"down_{index}", width="stretch")
-                if st.button("Remove", icon=":material/delete:", key=f"remove_{index}", width="stretch"):
+                if st.button("Remove", icon=":material/delete:", key=f"remove_{index}", width="stretch",
+                             on_click=close_menu, args=(menu,)):
                     remove_dialog(index)
  
     live_search("doc_search", "docrow_")
@@ -592,12 +745,15 @@ def history_page():
                 )
                 # Invisible button over the whole row: click anywhere to open the chat
                 st.button("Open", key=f"open_{chat_id}", on_click=open_chat, args=(chat_id,))
-                with menu_col.popover("", icon=":material/more_horiz:"):
+                menu = f"histmenu_{chat_id}"
+                with menu_col.popover("", icon=":material/more_horiz:", key=menu, on_change="rerun"):
                     st.button("Open", icon=":material/chat:", key=f"menu_open_{chat_id}",
                               width="stretch", on_click=open_chat, args=(chat_id,))
-                    if st.button("Rename", icon=":material/edit:", key=f"rename_{chat_id}", width="stretch"):
+                    if st.button("Rename", icon=":material/edit:", key=f"rename_{chat_id}", width="stretch",
+                                 on_click=close_menu, args=(menu,)):
                         rename_dialog(chat_id)
-                    if st.button("Delete", icon=":material/delete:", key=f"delete_{chat_id}", width="stretch"):
+                    if st.button("Delete", icon=":material/delete:", key=f"delete_{chat_id}", width="stretch",
+                                 on_click=close_menu, args=(menu,)):
                         delete_chat_dialog(chat_id)
  
     live_search("hist_search", "histrow_")
@@ -607,7 +763,7 @@ def history_page():
 def chat_page():
     chat = st.session_state.chats[st.session_state.current_chat]
  
-    if st.session_state.vector_store is None:
+    if not has_documents():
         with st.container(key="welcome"):
             show_chip()
             show('<div class="welcome-title">Upload documents to start chatting</div>'
@@ -622,14 +778,21 @@ def chat_page():
     if not chat["messages"]:
         with intro.container(key="intro"):
             show_chip()
-            show('<div class="welcome-title">Ask anything about your documents</div>'
-                 '<div class="welcome-text">Answers come only from your uploaded PDFs, '
-                 'with page references.</div>')
-            suggestions = ["Summarize the key points", "List the important dates",
-                           "Compare my documents"]
-            for column, text in zip(st.columns(3), suggestions):
-                if column.button(text, width="stretch"):
-                    suggested = text
+            if st.session_state.vector_store is None:  # only the built-in document
+                show('<div class="welcome-title">Ask anything about KnowFlow AI</div>'
+                     '<div class="welcome-text">Answers come from the application documentation, '
+                     'with page references. No upload needed.</div>')
+            else:
+                about = " The questions below are about this application." if global_on() else ""
+                show('<div class="welcome-title">Ask anything about your documents</div>'
+                     '<div class="welcome-text">Answers come only from your uploaded PDFs, '
+                     f'with page references.{about}</div>')
+            # The first list is answered from the built-in document, so it needs the switch to be on
+            suggestions = config.SUGGESTED_QUESTIONS if global_on() else config.GENERAL_QUESTIONS
+            with st.container(horizontal=True, horizontal_alignment="center", key="suggestions"):
+                for text in suggestions:
+                    if st.button(text):
+                        suggested = text
  
     for message in chat["messages"]:
         show_message(message)
@@ -638,7 +801,11 @@ def chat_page():
     waiting = bool(chat["messages"]) and chat["messages"][-1]["role"] == "user"
  
     # Step 1: take a new question (the box is locked while an answer is coming)
-    question = st.chat_input("Ask a question about your documents...", disabled=waiting) or suggested
+    with st.bottom:
+        question = st.chat_input("Ask a question...", disabled=waiting) or suggested
+        if global_on():
+            show('<div class="chat-note">Exploring KnowFlow AI? This demo uses preloaded application documentation. '
+                 'Upload your own PDFs to ask questions about your documents.</div>')
     if question and not waiting:
         if not chat["messages"]:
             chat["title"] = question[:40]  # first question becomes the chat title
@@ -664,6 +831,8 @@ PAGE_INFO = {
 }
 subtitle, icon = PAGE_INFO.get(st.session_state.page, PAGE_INFO["Chat"])
 top_bar(st.session_state.page if st.session_state.page in PAGE_INFO else "Chat", subtitle, icon)
+with st.container(key="scroller"):  # takes no space on the page
+    scroll_page(st.session_state.chats[st.session_state.current_chat])
  
 # Documents and History live in their own box, so their leftovers can be hidden.
 # Chat stays outside a box so its message field stays pinned at the bottom.
@@ -683,4 +852,18 @@ if not SAVE_TO_DISK:
         streamlit_js_eval(js_expressions=f"localStorage.setItem('{BROWSER_KEY}', {json.dumps(data)})",
                           key=f"save_browser_chats_{uuid.uuid4().hex}")
         st.session_state.last_browser_save = data
- 
+
+# On a phone the sidebar covers the page, so close it after a choice.
+if st.session_state.pop("close_sidebar", False):
+    st.html(f"""<script>
+    /* {uuid.uuid4().hex} : a new text each time, so the browser runs it again */
+    if (window.innerWidth <= 700) {{
+      const side = document.querySelector('[data-testid="stSidebar"]');
+      const button = document.querySelector('[data-testid="stSidebarCollapseButton"] button');
+      if (side && button && side.dataset.collapsed !== "true") button.click();
+    }}
+    </script>""", unsafe_allow_javascript=True)
+
+# Get the built-in document ready before the first question. It is indexed once for everybody.
+if global_on():
+    load_global_store(GLOBAL_PDF)

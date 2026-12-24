@@ -14,6 +14,22 @@ CHUNK_OVERLAP = 100        # characters shared between neighbouring chunks
 # --- Search ---
 TOP_K = 3                  # how many chunks to send to the LLM
 
+# --- Built-in document (same for every visitor, see modules/global_document.py) ---
+GLOBAL_DOC_FILE = "data/global_document.enc"        # encrypted PDF
+GLOBAL_DOC_LABEL = "KnowFlow AI documentation"      # shown instead of the file name
+
+# Suggested questions in an empty chat. They are always answered from the built-in document.
+SUGGESTED_QUESTIONS = [
+    "What is KnowFlow AI?",
+    "How does this application work?",
+    "What are its main features?",
+    "What technologies does it use?",
+    "What can I do with this application?",
+]
+
+# Suggested questions about uploaded PDFs, for when the built-in document is switched off
+GENERAL_QUESTIONS = ["Summarize the key points", "What is this about?", "List the main topics"]
+
 # --- Models ---
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 LLM_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
